@@ -1,0 +1,41 @@
+# SPDX-License-Identifier: Apache-2.0
+name: Validate
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Check Python syntax
+        run: python3 -m compileall -q runner/syncoperf
+
+      - name: Run Python unit tests
+        env:
+          PYTHONPATH: runner
+        run: python3 -m unittest discover -s runner/tests -v
+
+      - name: Compile Gatling workload
+        run: mvn -B -ntp -f gatling/pom.xml -DskipTests test-compile
+
+      - name: Build site from the current results
+        env:
+          PYTHONPATH: runner
+        run: python3 -m syncoperf site --out build/site

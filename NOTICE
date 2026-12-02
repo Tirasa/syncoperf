@@ -1,0 +1,8 @@
+Apache Syncope performance harness
+Copyright 2026
+
+This product includes software developed at
+The Apache Software Foundation (http://www.apache.org/).
+
+The benchmark target is Apache Syncope (https://syncope.apache.org/),
+licensed under the Apache License, Version 2.0.

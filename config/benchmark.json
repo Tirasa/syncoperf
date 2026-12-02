@@ -1,0 +1,117 @@
+{
+  "schemaVersion": 1,
+  "defaultProfile": "standard",
+  "profiles": {
+    "quick": {
+      "seedUsers": 10000,
+      "virtualUsers": 10,
+      "warmupSeconds": 60,
+      "measureSeconds": 300,
+      "settleSeconds": 10
+    },
+    "standard": {
+      "seedUsers": 100000,
+      "virtualUsers": 50,
+      "warmupSeconds": 180,
+      "measureSeconds": 900,
+      "settleSeconds": 30
+    },
+    "heavy": {
+      "seedUsers": 500000,
+      "virtualUsers": 100,
+      "warmupSeconds": 300,
+      "measureSeconds": 1800,
+      "settleSeconds": 30
+    }
+  },
+  "scenarios": {
+    "read": {
+      "weight": 0.35,
+      "thinkTimeMs": 100
+    },
+    "search": {
+      "weight": 0.25,
+      "thinkTimeMs": 100
+    },
+    "crud": {
+      "weight": 0.30,
+      "thinkTimeMs": 100
+    },
+    "login": {
+      "weight": 0.10,
+      "thinkTimeMs": 2000
+    }
+  },
+  "images": {
+    "jvm": "apache/syncope:5.0.0-SNAPSHOT",
+    "native": "apache/syncope-native:5.0.0-SNAPSHOT",
+    "postgres": "postgres:19-alpine"
+  },
+  "core": {
+    "port": 18080,
+    "cpus": 4,
+    "memory": "4g",
+    "memorySwap": "4g",
+    "cpuset": null,
+    "jvmHeap": "2g",
+    "jvmOpts": "-Dfile.encoding=UTF-8 -Dsyncope.conf.dir=/opt/syncope/conf -Dsyncope.connid.location=file:/opt/syncope/bundles -server -Xms2g -Xmx2g -XX:+DisableExplicitGC -Djava.security.egd=file:/dev/./urandom",
+    "env": {
+      "SPRING_PROFILES_ACTIVE": "docker,postgresql",
+      "DB_USER": "syncope",
+      "DB_PASSWORD": "syncope",
+      "DB_POOL_MAX": "20",
+      "DB_POOL_MIN": "5",
+      "JCACHE": "caffeine",
+      "PRODUCTION_MODE": "false",
+      "KEYMASTER_ADDRESS": "http://localhost:8080/syncope/rest/keymaster",
+      "KEYMASTER_USERNAME": "admin",
+      "KEYMASTER_PASSWORD": "password",
+      "SERVICE_DISCOVERY_ADDRESS": "http://localhost:8080/syncope/rest/",
+      "ANONYMOUS_USER": "anonymous",
+      "ANONYMOUS_KEY": "anonymousKey"
+    }
+  },
+  "postgres": {
+    "cpus": 2,
+    "memory": "2g",
+    "memorySwap": "2g",
+    "cpuset": null,
+    "user": "syncope",
+    "password": "syncope",
+    "settings": {
+      "shared_buffers": "1GB",
+      "effective_cache_size": "3GB",
+      "work_mem": "16MB",
+      "maintenance_work_mem": "256MB",
+      "max_connections": "200",
+      "max_wal_size": "4GB",
+      "wal_compression": "on"
+    }
+  },
+  "admin": {
+    "username": "admin",
+    "password": "password"
+  },
+  "seed": {
+    "workers": 24,
+    "usernamePrefix": "perf",
+    "password": "password123",
+    "emailDomain": "example.com",
+    "purgeAudit": false
+  },
+  "benchmark": {
+    "maxErrorRate": 0.01,
+    "searchPageSize": 10,
+    "settleSeconds": 30,
+    "readinessTimeoutSeconds": 180,
+    "pgReadyTimeoutSeconds": 90,
+    "resourceSampleIntervalSeconds": 2,
+    "keepRawLog": false,
+    "mavenCommand": null,
+    "mavenTimeoutSeconds": 3600
+  },
+  "site": {
+    "title": "Apache Syncope 5.0.0-SNAPSHOT: Core JVM vs Core Native",
+    "description": "Reproducible performance comparison of Syncope Core on the JVM and Syncope Core Native, both on PostgreSQL 19."
+  }
+}

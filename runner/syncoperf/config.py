@@ -1,0 +1,263 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Configuration loading, profile merging and CLI overrides."""
+
+from __future__ import annotations
+
+import argparse
+import copy
+import json
+import os
+from pathlib import Path
+from typing import Any
+
+from .util import csv_list
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_CONFIG = PROJECT_ROOT / "config" / "benchmark.json"
+
+SCENARIO_ORDER = ("read", "search", "crud", "login")
+
+
+def _allocate_vus(total: int, weights: dict[str, float]) -> dict[str, int]:
+    """Largest-remainder allocation, matching the Java side."""
+    positive = {name: max(0.0, float(weights.get(name, 0.0))) for name in SCENARIO_ORDER}
+    weight_sum = sum(positive.values())
+    if weight_sum <= 0:
+        positive = {name: 1.0 for name in SCENARIO_ORDER}
+        weight_sum = float(len(SCENARIO_ORDER))
+
+    exact = {name: positive[name] / weight_sum * total for name in SCENARIO_ORDER}
+    allocated = {name: int(exact[name]) for name in SCENARIO_ORDER}
+    remaining = total - sum(allocated.values())
+    fractions = sorted(
+        SCENARIO_ORDER,
+        key=lambda name: (exact[name] - allocated[name]),
+        reverse=True,
+    )
+    for index in range(remaining):
+        allocated[fractions[index % len(fractions)]] += 1
+    return allocated
+
+
+class Settings:
+    """Effective benchmark configuration."""
+
+    def __init__(
+        self,
+        raw: dict[str, Any],
+        *,
+        project_root: Path,
+        profile: str,
+        results_dir: Path,
+        seed_dir: Path,
+        variants: list[str],
+        order: list[str],
+        repeat: int,
+        run_id: str | None,
+        keep_raw_log: bool,
+        force_seed: bool,
+        pull: bool,
+        keep_containers: bool,
+        skip_site: bool,
+        verbose: bool,
+        maven: str | None,
+        print_config: bool = False,
+    ) -> None:
+        self.raw = raw
+        self.project_root = project_root
+        self.profile = profile
+        self.results_dir = results_dir
+        self.seed_dir = seed_dir
+        self.variants = variants
+        self.order = order
+        self.repeat = repeat
+        self.run_id = run_id
+        self.keep_raw_log = keep_raw_log
+        self.force_seed = force_seed
+        self.pull = pull
+        self.keep_containers = keep_containers
+        self.skip_site = skip_site
+        self.verbose = verbose
+        self.maven = maven
+        self.print_config = print_config
+
+        self.seed_users = int(raw["seedUsers"])
+        self.virtual_users = int(raw["virtualUsers"])
+        self.warmup_seconds = int(raw["warmupSeconds"])
+        self.measure_seconds = int(raw["measureSeconds"])
+        self.settle_seconds = int(raw.get("settleSeconds", raw.get("benchmark", {}).get("settleSeconds", 30)))
+
+        self.scenarios: dict[str, dict[str, Any]] = raw["scenarios"]
+        self.weights = {name: float(self.scenarios[name].get("weight", 0.0)) for name in SCENARIO_ORDER}
+        self.scenario_vus = _allocate_vus(self.virtual_users, self.weights)
+
+        self.images: dict[str, str] = raw["images"]
+        self.core: dict[str, Any] = raw["core"]
+        self.postgres: dict[str, Any] = raw["postgres"]
+        self.admin: dict[str, str] = raw["admin"]
+        self.seed: dict[str, Any] = raw["seed"]
+        self.benchmark: dict[str, Any] = raw["benchmark"]
+        self.site: dict[str, str] = raw.get("site", {})
+
+        self.max_error_rate = float(self.benchmark.get("maxErrorRate", 0.01))
+        self.readiness_timeout = int(self.benchmark.get("readinessTimeoutSeconds", 180))
+        self.pg_ready_timeout = int(self.benchmark.get("pgReadyTimeoutSeconds", 90))
+        self.resource_sample_interval = float(self.benchmark.get("resourceSampleIntervalSeconds", 2))
+        self.search_page_size = int(self.benchmark.get("searchPageSize", 10))
+
+        if self.seed_users < 1:
+            raise ValueError("seedUsers must be >= 1")
+        if self.virtual_users < 1:
+            raise ValueError("virtualUsers must be >= 1")
+        if self.warmup_seconds < 0 or self.measure_seconds < 1:
+            raise ValueError("warmupSeconds must be >= 0 and measureSeconds must be >= 1")
+        if not self.variants:
+            raise ValueError("at least one variant is required")
+        for variant in self.variants:
+            if variant not in ("jvm", "native"):
+                raise ValueError(f"unknown variant: {variant}")
+        for variant in self.order:
+            if variant not in self.variants:
+                raise ValueError(f"order contains variant not selected: {variant}")
+
+    @property
+    def port(self) -> int:
+        return int(self.core["port"])
+
+    @property
+    def admin_user(self) -> str:
+        return self.admin["username"]
+
+    @property
+    def admin_password(self) -> str:
+        return str(self.admin.get("password", "password"))
+
+    @property
+    def username_prefix(self) -> str:
+        return self.seed.get("usernamePrefix", "perf")
+
+    @property
+    def user_password(self) -> str:
+        return self.seed.get("password", "password123")
+
+    @property
+    def email_domain(self) -> str:
+        return self.seed.get("emailDomain", "example.com")
+
+    def effective_weights_percent(self) -> str:
+        return ",".join(
+            f"{name}={self.weights[name] * 100:g}" for name in SCENARIO_ORDER if self.weights[name] > 0
+        )
+
+    def public_dict(self) -> dict[str, Any]:
+        """Configuration safe to store in results (secrets redacted)."""
+        data = copy.deepcopy(self.raw)
+        data["admin"] = {"username": self.admin["username"], "password": "***"}
+        if isinstance(data.get("postgres"), dict):
+            data["postgres"]["password"] = "***"
+        if isinstance(data.get("seed"), dict) and "password" in data["seed"]:
+            data["seed"]["password"] = "***"
+        core_env = data.get("core", {}).get("env", {})
+        for key in ("DB_PASSWORD", "KEYMASTER_PASSWORD", "ANONYMOUS_KEY"):
+            if key in core_env:
+                core_env[key] = "***"
+        data["profile"] = self.profile
+        data["seedUsers"] = self.seed_users
+        data["virtualUsers"] = self.virtual_users
+        data["warmupSeconds"] = self.warmup_seconds
+        data["measureSeconds"] = self.measure_seconds
+        data["settleSeconds"] = self.settle_seconds
+        data["scenarioVus"] = self.scenario_vus
+        return data
+
+
+def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+    result = copy.deepcopy(base)
+    for key, value in override.items():
+        if isinstance(value, dict) and isinstance(result.get(key), dict):
+            result[key] = _deep_merge(result[key], value)
+        else:
+            result[key] = copy.deepcopy(value)
+    return result
+
+
+def load_settings(args: argparse.Namespace) -> Settings:
+    config_path = Path(args.config).resolve() if args.config else DEFAULT_CONFIG
+    if not config_path.is_file():
+        raise FileNotFoundError(f"configuration file not found: {config_path}")
+
+    with config_path.open(encoding="utf-8") as handle:
+        raw = json.load(handle)
+
+    profile_name = args.profile or raw.get("defaultProfile", "standard")
+    profiles = raw.get("profiles", {})
+    if profile_name not in profiles:
+        raise ValueError(f"unknown profile {profile_name!r}; available: {', '.join(sorted(profiles))}")
+
+    merged = copy.deepcopy(raw)
+    merged.pop("profiles", None)
+    merged = _deep_merge(merged, profiles[profile_name])
+
+    if args.seed_users is not None:
+        merged["seedUsers"] = args.seed_users
+    if args.vus is not None:
+        merged["virtualUsers"] = args.vus
+    if args.warmup_seconds is not None:
+        merged["warmupSeconds"] = args.warmup_seconds
+    if args.measure_seconds is not None:
+        merged["measureSeconds"] = args.measure_seconds
+    if args.settle_seconds is not None:
+        merged["settleSeconds"] = args.settle_seconds
+    if args.think_time_ms is not None:
+        for scenario in SCENARIO_ORDER:
+            merged["scenarios"][scenario]["thinkTimeMs"] = args.think_time_ms
+    if args.login_think_time_ms is not None:
+        merged["scenarios"]["login"]["thinkTimeMs"] = args.login_think_time_ms
+    if args.port is not None:
+        merged["core"]["port"] = args.port
+    if args.admin_password is not None:
+        merged["admin"]["password"] = args.admin_password
+    elif os.environ.get("SYNCOPERF_ADMIN_PASSWORD"):
+        merged["admin"]["password"] = os.environ["SYNCOPERF_ADMIN_PASSWORD"]
+    if args.max_error_rate is not None:
+        merged["benchmark"]["maxErrorRate"] = args.max_error_rate
+    if args.maven is not None:
+        merged["benchmark"]["mavenCommand"] = args.maven
+    if args.keep_raw_log:
+        merged["benchmark"]["keepRawLog"] = True
+
+    variants = csv_list(args.variants) if args.variants else ["jvm", "native"]
+    if args.order:
+        order = csv_list(args.order)
+    else:
+        order = list(variants)
+
+    results_dir = _resolve_path(args.results_dir or "results")
+    seed_dir = _resolve_path(args.seed_dir or "seed")
+
+    return Settings(
+        merged,
+        project_root=PROJECT_ROOT,
+        profile=profile_name,
+        results_dir=results_dir,
+        seed_dir=seed_dir,
+        variants=variants,
+        order=order,
+        repeat=max(1, args.repeat or 1),
+        run_id=args.run_id,
+        keep_raw_log=bool(args.keep_raw_log or merged["benchmark"].get("keepRawLog", False)),
+        force_seed=bool(args.force_seed),
+        pull=bool(args.pull),
+        keep_containers=bool(args.keep),
+        skip_site=bool(args.skip_site),
+        verbose=bool(args.verbose),
+        maven=args.maven or merged["benchmark"].get("mavenCommand"),
+        print_config=bool(args.print_config),
+    )
+
+
+def _resolve_path(value: str) -> Path:
+    path = Path(value)
+    if not path.is_absolute():
+        path = PROJECT_ROOT / path
+    return path.resolve()
