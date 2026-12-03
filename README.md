@@ -142,6 +142,9 @@ PYTHONPATH=runner python3 -m syncoperf run --order native,jvm
 # Repeat both variants twice, alternating the order
 PYTHONPATH=runner python3 -m syncoperf run --repeat 2
 
+# Reproduce Syncope's stock pool (20/5) instead of the load-test default (100/25)
+PYTHONPATH=runner python3 -m syncoperf run --pool-max 20 --pool-min 5
+
 # Rebuild the site from existing results
 make site
 
@@ -222,7 +225,7 @@ deploys it as a Pages artifact on every push that touches `results/`, `site/`, o
   seconds, settle time)
 - `scenarios`: workload weights and per-scenario think time
 - `images`: image references
-- `core` / `postgres`: resource limits and PostgreSQL settings
+- `core` / `postgres`: resource limits, DB pool sizes and PostgreSQL settings
 - `admin`: benchmark credentials
 - `seed`: parallel workers, username prefix, email domain
 
@@ -240,6 +243,12 @@ Use `SYNCOPERF_ADMIN_PASSWORD` to override it for images built with a different 
 - **Same resources.** Both Core containers get the same `--cpus`, `--memory`, and
   `--memory-swap`. The JVM gets `-Xms2g -Xmx2g`; native has no heap. Both get the same
   PostgreSQL limits and settings.
+- **Database pool.** The default run uses `poolMaxActive=100` and `poolMinIdle=25` (from
+  `core.env`), applied identically to both variants. This is deliberately above Syncope's stock
+  `20/5` so that the Hikari pool is not the bottleneck at 50 virtual users; it is a load-test
+  setting, not a stock deployment. Override it with `--pool-max` / `--pool-min`; use
+  `--pool-max 20 --pool-min 5` to reproduce the stock values. The effective values are recorded
+  in `run.json` and shown on the run page.
 - **Same workload.** Gatling connects to `127.0.0.1` and is the same JVM process for both runs.
   The 3-minute warm-up is discarded; the 15-minute measured window is parsed from Gatling's
   binary log.

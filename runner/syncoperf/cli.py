@@ -35,6 +35,8 @@ def _add_common(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--think-time-ms", type=int, help="think time between read/search/CRUD requests")
     parser.add_argument("--login-think-time-ms", type=int, help="think time for the login scenario")
     parser.add_argument("--port", type=int, help="host port mapped to Core (default: 18080)")
+    parser.add_argument("--pool-max", type=int, help="override DB_POOL_MAX (default: 100)")
+    parser.add_argument("--pool-min", type=int, help="override DB_POOL_MIN (default: 25)")
     parser.add_argument("--admin-password", help="override admin password (or use SYNCOPERF_ADMIN_PASSWORD)")
     parser.add_argument("--max-error-rate", type=float, help="error-rate threshold for a valid run")
     parser.add_argument("--maven", help="path to the Maven executable")

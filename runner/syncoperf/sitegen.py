@@ -329,6 +329,8 @@ def _environment(run: dict[str, Any]) -> str:
     software = run.get("software", {})
     seed = run.get("seed", {})
     images = software.get("images", {})
+    core_env = run.get("config", {}).get("core", {}).get("env", {})
+    pool = f"{core_env.get('DB_POOL_MAX', 'n/a')} / {core_env.get('DB_POOL_MIN', 'n/a')}"
     image_lines = "".join(
         f"<dt>{_e(name)}</dt><dd><code>{_e(info.get('tag'))}</code>"
         f" <span class=\"muted small\">{_e((info.get('id') or '')[:19])}</span></dd>"
@@ -352,6 +354,7 @@ def _environment(run: dict[str, Any]) -> str:
     <h2>Dataset and images</h2>
     <dl class="kv">
       <dt>Profile</dt><dd>{_e(run.get("profile"))}</dd>
+      <dt>DB pool max/min</dt><dd>{_e(pool)}</dd>
       <dt>Seed key</dt><dd><code>{_e(seed.get("key"))}</code></dd>
       <dt>Seeded users</dt><dd>{_num(seed.get("seedUsers"))} (count {_num(seed.get("userCount"))})</dd>
       <dt>Attributes</dt><dd>{_e(", ".join(seed.get("attrs", [])))}</dd>

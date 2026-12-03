@@ -105,6 +105,14 @@ class Settings:
         self.resource_sample_interval = float(self.benchmark.get("resourceSampleIntervalSeconds", 2))
         self.search_page_size = int(self.benchmark.get("searchPageSize", 10))
 
+        core_env = self.core.get("env", {})
+        pool_max = int(core_env.get("DB_POOL_MAX", 100))
+        pool_min = int(core_env.get("DB_POOL_MIN", 25))
+        if pool_max < 1 or pool_min < 0 or pool_min > pool_max:
+            raise ValueError(
+                f"invalid database pool: DB_POOL_MAX={pool_max}, DB_POOL_MIN={pool_min}"
+            )
+
         if self.seed_users < 1:
             raise ValueError("seedUsers must be >= 1")
         if self.virtual_users < 1:
@@ -215,6 +223,10 @@ def load_settings(args: argparse.Namespace) -> Settings:
         merged["scenarios"]["login"]["thinkTimeMs"] = args.login_think_time_ms
     if args.port is not None:
         merged["core"]["port"] = args.port
+    if args.pool_max is not None:
+        merged.setdefault("core", {}).setdefault("env", {})["DB_POOL_MAX"] = str(args.pool_max)
+    if args.pool_min is not None:
+        merged.setdefault("core", {}).setdefault("env", {})["DB_POOL_MIN"] = str(args.pool_min)
     if args.admin_password is not None:
         merged["admin"]["password"] = args.admin_password
     elif os.environ.get("SYNCOPERF_ADMIN_PASSWORD"):

@@ -18,8 +18,8 @@ def core_env(settings: Settings, pg_name: str, variant: str) -> dict[str, str]:
     env["DB_URL"] = f"jdbc:postgresql://{pg_name}:5432/syncope?stringtype=unspecified"
     env["DB_USER"] = settings.postgres.get("user", "syncope")
     env["DB_PASSWORD"] = settings.postgres.get("password", "syncope")
-    env.setdefault("DB_POOL_MAX", "20")
-    env.setdefault("DB_POOL_MIN", "5")
+    env.setdefault("DB_POOL_MAX", "100")
+    env.setdefault("DB_POOL_MIN", "25")
     # The self-keymaster client authenticates with the same admin credentials used by the
     # harness. Keep these in sync when a custom image is built with a different admin password.
     env["KEYMASTER_USERNAME"] = settings.admin_user
