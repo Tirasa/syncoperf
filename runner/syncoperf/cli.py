@@ -13,7 +13,7 @@ from pathlib import Path
 from .benchmark import run_benchmarks
 from .config import PROJECT_ROOT, Settings, load_settings
 from .docker import Docker
-from .seed import ensure_seed
+from .seed import ensure_seeds
 from .sitegen import build_site
 from .util import iso, log, which_maven
 
@@ -24,8 +24,8 @@ def _add_common(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--results-dir", help="results directory (default: results)")
     parser.add_argument("--seed-dir", help="seed cache directory (default: seed)")
     parser.add_argument("--run-id", help="base run id (default: UTC timestamp + profile)")
-    parser.add_argument("--variants", help="comma-separated variants (default: jvm,native)")
-    parser.add_argument("--order", help="comma-separated run order (default: follows --variants)")
+    parser.add_argument("--variants", help="comma-separated variants (default: all configured)")
+    parser.add_argument("--order", help="comma-separated run order (default: config defaultOrder)")
     parser.add_argument("--repeat", type=int, help="repeat the pair of runs N times")
     parser.add_argument("--seed-users", type=int, help="override profile seedUsers")
     parser.add_argument("--vus", type=int, help="override profile virtualUsers")
@@ -104,6 +104,13 @@ def _check(settings: Settings, docker: Docker) -> int:
         print(f"Port {settings.port}:    free")
     print()
 
+    for name, config in settings.variant_configs.items():
+        print(
+            f"Variant {name:12s}: {config.get('label', name)} "
+            f"image={config['image']} seed={config.get('seedVariant', name)}"
+        )
+    print()
+
     for name, tag in settings.images.items():
         try:
             info = docker.ensure_image(tag, pull=settings.pull)
@@ -143,11 +150,18 @@ def main(argv: list[str] | None = None) -> int:
             return _check(settings, docker)
 
         if args.command == "seed":
-            seed = ensure_seed(settings, docker)
-            print(f"Seed dump: {seed.dump_path}")
-            print(f"Seed key:  {seed.key}")
-            print(f"Users:     {seed.meta.get('userCount')}")
-            print(f"Attrs:     {', '.join(seed.meta.get('attrs', []))}")
+            seeds = ensure_seeds(settings, docker)
+            seen: set[str] = set()
+            for variant, seed in seeds.items():
+                if seed.key in seen:
+                    continue
+                seen.add(seed.key)
+                print(f"[{seed.meta.get('label', variant)}]")
+                print(f"Seed dump: {seed.dump_path}")
+                print(f"Seed key:  {seed.key}")
+                print(f"Users:     {seed.meta.get('userCount')}")
+                print(f"Attrs:     {', '.join(seed.meta.get('attrs', []))}")
+                print()
             return 0
 
         if args.command == "run":

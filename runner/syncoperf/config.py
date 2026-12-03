@@ -91,7 +91,7 @@ class Settings:
         self.weights = {name: float(self.scenarios[name].get("weight", 0.0)) for name in SCENARIO_ORDER}
         self.scenario_vus = _allocate_vus(self.virtual_users, self.weights)
 
-        self.images: dict[str, str] = raw["images"]
+        self.variant_configs: dict[str, dict[str, Any]] = raw["variants"]
         self.core: dict[str, Any] = raw["core"]
         self.postgres: dict[str, Any] = raw["postgres"]
         self.admin: dict[str, str] = raw["admin"]
@@ -122,11 +122,39 @@ class Settings:
         if not self.variants:
             raise ValueError("at least one variant is required")
         for variant in self.variants:
-            if variant not in ("jvm", "native"):
+            if variant not in self.variant_configs:
                 raise ValueError(f"unknown variant: {variant}")
+        for name, config in self.variant_configs.items():
+            if config.get("runtime", "jvm") not in ("jvm", "native"):
+                raise ValueError(f"variant {name} has unsupported runtime: {config.get('runtime')}")
+            seed_variant = config.get("seedVariant", name)
+            if seed_variant not in self.variant_configs:
+                raise ValueError(f"variant {name} references unknown seedVariant: {seed_variant}")
+        if not self.order:
+            raise ValueError("run order must not be empty")
         for variant in self.order:
             if variant not in self.variants:
                 raise ValueError(f"order contains variant not selected: {variant}")
+
+    @property
+    def images(self) -> dict[str, str]:
+        result = {"postgres": self.raw["images"]["postgres"]}
+        for name, config in self.variant_configs.items():
+            result[name] = config["image"]
+        return result
+
+    def variant(self, name: str) -> dict[str, Any]:
+        return self.variant_configs[name]
+
+    def seed_variant_for(self, name: str) -> str:
+        return self.variant(name).get("seedVariant", name)
+
+    @property
+    def baseline_variant(self) -> str:
+        for name in self.variants:
+            if self.variant(name).get("baseline"):
+                return name
+        return self.variants[0]
 
     @property
     def port(self) -> int:
@@ -238,11 +266,28 @@ def load_settings(args: argparse.Namespace) -> Settings:
     if args.keep_raw_log:
         merged["benchmark"]["keepRawLog"] = True
 
-    variants = csv_list(args.variants) if args.variants else ["jvm", "native"]
-    if args.order:
-        order = csv_list(args.order)
+    configured_variants = list(merged["variants"].keys())
+    if args.variants:
+        variants = csv_list(args.variants)
+        unknown = [name for name in variants if name not in configured_variants]
+        if unknown:
+            raise ValueError(
+                f"unknown variant(s): {', '.join(unknown)}; configured: {', '.join(configured_variants)}"
+            )
     else:
-        order = list(variants)
+        variants = list(merged.get("defaultVariants", configured_variants))
+
+    if args.order:
+        requested_order = csv_list(args.order)
+        unknown = [name for name in requested_order if name not in configured_variants]
+        if unknown:
+            raise ValueError(f"unknown variant(s) in --order: {', '.join(unknown)}")
+        order = [name for name in requested_order if name in variants]
+    else:
+        order = [name for name in merged.get("defaultOrder", variants) if name in variants]
+    for name in variants:
+        if name not in order:
+            order.append(name)
 
     results_dir = _resolve_path(args.results_dir or "results")
     seed_dir = _resolve_path(args.seed_dir or "seed")

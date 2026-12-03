@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Create the reusable PostgreSQL dump used by both benchmark variants."""
+"""Create reusable PostgreSQL dumps, one per Syncope version."""
 
 from __future__ import annotations
 
@@ -38,27 +38,47 @@ def _short_image_id(image_id: str) -> str:
     return image_id.split(":", 1)[-1][:12]
 
 
-def seed_fingerprint(settings: Settings) -> str:
+def seed_fingerprint(settings: Settings, seed_variant_name: str) -> str:
+    variant = settings.variant(seed_variant_name)
     payload = {
         "prefix": settings.username_prefix,
         "emailDomain": settings.email_domain,
         "password": settings.user_password,
         "seedUsers": settings.seed_users,
+        "env": variant.get("env", {}),
     }
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()[:12]
 
 
-def seed_key(settings: Settings, docker: Docker) -> str:
-    jvm_id = _short_image_id(docker.image_id(settings.images["jvm"]))
+def seed_key(settings: Settings, docker: Docker, seed_variant_name: str) -> str:
+    seed_image = settings.variant(seed_variant_name)["image"]
+    image_id = _short_image_id(docker.image_id(seed_image))
     pg_id = _short_image_id(docker.image_id(settings.images["postgres"]))
-    return f"{settings.profile}-{settings.seed_users}-{jvm_id}-{pg_id}-{seed_fingerprint(settings)}"
+    return (
+        f"{settings.profile}-{settings.seed_users}-{image_id}-{pg_id}-"
+        f"{seed_fingerprint(settings, seed_variant_name)}"
+    )
 
 
-def ensure_seed(settings: Settings, docker: Docker) -> SeedInfo:
-    for tag in (settings.images["jvm"], settings.images["postgres"]):
+def ensure_seeds(settings: Settings, docker: Docker) -> dict[str, SeedInfo]:
+    """Ensure one dump per distinct seed variant, then map every run variant to its dump."""
+    cache: dict[str, SeedInfo] = {}
+    result: dict[str, SeedInfo] = {}
+    for variant in settings.order:
+        seed_variant = settings.seed_variant_for(variant)
+        if seed_variant not in cache:
+            cache[seed_variant] = ensure_seed(settings, docker, seed_variant)
+        result[variant] = cache[seed_variant]
+    return result
+
+
+def ensure_seed(settings: Settings, docker: Docker, seed_variant_name: str) -> SeedInfo:
+    variant = settings.variant(seed_variant_name)
+    seed_image = variant["image"]
+    for tag in (seed_image, settings.images["postgres"]):
         docker.ensure_image(tag, pull=settings.pull)
 
-    key = seed_key(settings, docker)
+    key = seed_key(settings, docker, seed_variant_name)
     ensure_dir(settings.seed_dir)
     dump_path = settings.seed_dir / f"{key}.dump"
     meta_path = settings.seed_dir / f"{key}.dump.json"
@@ -66,24 +86,41 @@ def ensure_seed(settings: Settings, docker: Docker) -> SeedInfo:
 
     if not settings.force_seed and meta and dump_path.is_file():
         if (
-            meta.get("seedUsers") == settings.seed_users
-            and meta.get("seedFingerprint") == seed_fingerprint(settings)
-            and meta.get("jvmImageId") == docker.image_id(settings.images["jvm"])
+            meta.get("seedVariant") == seed_variant_name
+            and meta.get("seedUsers") == settings.seed_users
+            and meta.get("seedFingerprint") == seed_fingerprint(settings, seed_variant_name)
+            and meta.get("seedImageId") == docker.image_id(seed_image)
             and meta.get("postgresImageId") == docker.image_id(settings.images["postgres"])
             and meta.get("dumpBytes") == dump_path.stat().st_size
             and meta.get("dumpSha256") == sha256_file(dump_path)
         ):
-            log(f"Reusing seed dump {dump_path} ({human_bytes(dump_path.stat().st_size)})")
+            log(
+                f"Reusing seed dump for {variant.get('label', seed_variant_name)}: "
+                f"{dump_path} ({human_bytes(dump_path.stat().st_size)})"
+            )
             return SeedInfo(key=key, dump_path=dump_path, meta=meta)
-        warn("cached seed dump does not match the current images or profile; regenerating it")
+        warn(
+            f"cached seed dump for {variant.get('label', seed_variant_name)} does not match "
+            "the current image or profile; regenerating it"
+        )
 
-    log(f"Creating seed dump {dump_path.name}")
-    meta = run_seed(settings, docker, key=key, dump_path=dump_path)
+    log(f"Creating seed dump for {variant.get('label', seed_variant_name)}: {dump_path.name}")
+    meta = run_seed(settings, docker, seed_variant_name=seed_variant_name, key=key, dump_path=dump_path)
     write_json(meta_path, meta)
     return SeedInfo(key=key, dump_path=dump_path, meta=meta)
 
 
-def run_seed(settings: Settings, docker: Docker, *, key: str, dump_path: Path) -> dict[str, Any]:
+def run_seed(
+    settings: Settings,
+    docker: Docker,
+    *,
+    seed_variant_name: str,
+    key: str,
+    dump_path: Path,
+) -> dict[str, Any]:
+    variant = settings.variant(seed_variant_name)
+    label = variant.get("label", seed_variant_name)
+    seed_image = variant["image"]
     network = docker_name(f"syncoperf-seed-{key}")
     volume = docker_name(f"syncoperf-seed-{key}-pgdata")
     pg_name = docker_name(f"syncoperf-seed-{key}-pg")
@@ -98,8 +135,15 @@ def run_seed(settings: Settings, docker: Docker, *, key: str, dump_path: Path) -
     core_started = False
     try:
         start_postgres(docker, settings, name=pg_name, network=network, volume=volume)
-        log_variant_start("jvm (seed)", settings.images["jvm"], pg_name)
-        start_core(docker, settings, name=core_name, network=network, pg_name=pg_name, variant="jvm")
+        log_variant_start(f"{label} (seed)", seed_image, pg_name)
+        start_core(
+            docker,
+            settings,
+            name=core_name,
+            network=network,
+            pg_name=pg_name,
+            variant=seed_variant_name,
+        )
         core_started = True
 
         rest = SyncopeRest(
@@ -112,8 +156,8 @@ def run_seed(settings: Settings, docker: Docker, *, key: str, dump_path: Path) -
         )
         log("Waiting for Syncope readiness (authenticated write probe)")
         rest.wait_self(settings.readiness_timeout)
-        # The default content always has the built-in email schema; the probe adds any
-        # additional mandatory attributes discovered from a 400 RequiredValuesMissing.
+        # The default content has the built-in email schema; the probe adds any additional
+        # mandatory attributes discovered from a 400 RequiredValuesMissing.
         probe = rest.probe_user(["email"], settings.readiness_timeout)
         attrs = probe.attrs
         schemas = rest.plain_schemas()
@@ -178,8 +222,14 @@ def run_seed(settings: Settings, docker: Docker, *, key: str, dump_path: Path) -
             "key": key,
             "createdAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(created_at)),
             "profile": settings.profile,
+            "seedVariant": seed_variant_name,
+            "label": label,
+            "runtime": variant.get("runtime", "jvm"),
+            "seedImage": seed_image,
+            "seedImageId": docker.image_id(seed_image),
+            "seedEnvKeys": sorted(variant.get("env", {}).keys()),
             "seedUsers": settings.seed_users,
-            "seedFingerprint": seed_fingerprint(settings),
+            "seedFingerprint": seed_fingerprint(settings, seed_variant_name),
             "createdUsers": result.created,
             "userCount": count,
             "attrs": attrs,
@@ -187,8 +237,6 @@ def run_seed(settings: Settings, docker: Docker, *, key: str, dump_path: Path) -
             "durationSeconds": round(result.elapsed_seconds, 3),
             "throughput": round(result.throughput, 2),
             "workers": settings.seed["workers"],
-            "jvmImage": settings.images["jvm"],
-            "jvmImageId": docker.image_id(settings.images["jvm"]),
             "postgresImage": settings.images["postgres"],
             "postgresImageId": docker.image_id(settings.images["postgres"]),
             "postgresVersion": pg_version,
@@ -209,7 +257,7 @@ def run_seed(settings: Settings, docker: Docker, *, key: str, dump_path: Path) -
                 pass
         raise
     finally:
-        log_variant_end("jvm (seed)")
+        log_variant_end(f"{label} (seed)")
         cleanup(
             docker,
             core_name=core_name,

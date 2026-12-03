@@ -43,10 +43,48 @@
     }
   },
   "images": {
-    "jvm": "apache/syncope:5.0.0-SNAPSHOT",
-    "native": "apache/syncope-native:5.0.0-SNAPSHOT",
     "postgres": "postgres:19-alpine"
   },
+  "variants": {
+    "syncope415": {
+      "label": "Syncope 4.1.5 JVM",
+      "image": "apache/syncope:4.1.5-SNAPSHOT",
+      "runtime": "jvm",
+      "seedVariant": "syncope415",
+      "baseline": false,
+      "env": {
+        "OPENJPA_REMOTE_COMMIT": "sjvm"
+      }
+    },
+    "syncope42": {
+      "label": "Syncope 4.2.0 JVM",
+      "image": "apache/syncope:4.2.0-SNAPSHOT",
+      "runtime": "jvm",
+      "seedVariant": "syncope42",
+      "baseline": false,
+      "env": {
+        "OPENJPA_REMOTE_COMMIT": "sjvm"
+      }
+    },
+    "jvm": {
+      "label": "Syncope 5.0 JVM",
+      "image": "apache/syncope:5.0.0-SNAPSHOT",
+      "runtime": "jvm",
+      "seedVariant": "jvm",
+      "baseline": true,
+      "env": {}
+    },
+    "native": {
+      "label": "Syncope 5.0 Native",
+      "image": "apache/syncope-native:5.0.0-SNAPSHOT",
+      "runtime": "native",
+      "seedVariant": "jvm",
+      "baseline": false,
+      "env": {}
+    }
+  },
+  "defaultVariants": ["syncope415", "syncope42", "jvm", "native"],
+  "defaultOrder": ["syncope415", "syncope42", "jvm", "native"],
   "core": {
     "port": 18080,
     "cpus": 4,
@@ -111,7 +149,7 @@
     "mavenTimeoutSeconds": 3600
   },
   "site": {
-    "title": "Apache Syncope 5.0.0-SNAPSHOT: Core JVM vs Core Native",
-    "description": "Reproducible performance comparison of Syncope Core on the JVM and Syncope Core Native, both on PostgreSQL 19."
+    "title": "Apache Syncope: 4.1.5 JVM vs 4.2.0 JVM vs 5.0 JVM vs 5.0 Native",
+    "description": "Reproducible performance comparison of Syncope 4.1.5 and 4.2.0 on the JVM, Syncope 5.0 on the JVM and Syncope 5.0 Native, all on PostgreSQL 19."
   }
 }

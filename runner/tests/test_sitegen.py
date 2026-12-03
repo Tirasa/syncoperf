@@ -6,11 +6,21 @@ from pathlib import Path
 
 from syncoperf.sitegen import build_site
 
+LABELS = {
+    "syncope415": "Syncope 4.1.5 JVM",
+    "syncope42": "Syncope 4.2.0 JVM",
+    "jvm": "Syncope 5.0 JVM",
+    "native": "Syncope 5.0 Native",
+}
+
 
 def variant(name: str) -> dict:
     return {
         "status": "ok",
         "variant": name,
+        "label": LABELS[name],
+        "runtime": "native" if name == "native" else "jvm",
+        "baseline": name == "jvm",
         "image": f"apache/syncope-{name}:test",
         "startup": {"selfMs": 1000.0, "readyMs": 2000.0, "probeAttempts": 1},
         "resources": {
@@ -20,7 +30,7 @@ def variant(name: str) -> dict:
         },
         "metrics": {
             "measuredSeconds": 10.0,
-            "timeline": [],
+            "timeline": [{"second": 0, "ok": 10, "ko": 0}, {"second": 1, "ok": 9, "ko": 0}],
             "requests": {
                 "count": 100,
                 "ok": 100,
@@ -29,7 +39,16 @@ def variant(name: str) -> dict:
                 "throughput": 10.0,
                 "latency": {"p50": 1.0, "p95": 2.0, "p99": 3.0},
             },
-            "byRequest": {},
+            "byRequest": {
+                "read.user": {
+                    "count": 50,
+                    "ok": 50,
+                    "ko": 0,
+                    "errorRate": 0.0,
+                    "throughput": 5.0,
+                    "latency": {"p50": 1.0, "p95": 2.0, "p99": 3.0},
+                }
+            },
         },
     }
 
@@ -41,7 +60,7 @@ def run_document() -> dict:
         "startedAt": "2026-12-02T10:00:00Z",
         "finishedAt": "2026-12-02T10:10:00Z",
         "profile": "quick",
-        "order": ["jvm", "native"],
+        "order": ["syncope415", "syncope42", "jvm", "native"],
         "hardware": {
             "cpu": {"model": "Test CPU", "logicalCpus": 8},
             "memoryBytes": 16 * 1024 * 1024 * 1024,
@@ -49,16 +68,23 @@ def run_document() -> dict:
             "kernel": "test",
         },
         "software": {"docker": "test", "java": "test", "images": {}},
-        "config": {},
-        "seed": {
-            "key": "seed",
-            "seedUsers": 10,
-            "userCount": 10,
-            "attrs": ["email"],
-            "dumpBytes": 1024,
-            "postgresVersion": "PostgreSQL 19",
+        "config": {
+            "core": {"env": {"DB_POOL_MAX": "100", "DB_POOL_MIN": "25"}},
+            "variants": {
+                name: {"label": LABELS[name], "runtime": "native" if name == "native" else "jvm",
+                       "baseline": name == "jvm"}
+                for name in LABELS
+            },
         },
-        "variants": {"jvm": variant("jvm"), "native": variant("native")},
+        "seed": {"key": "seed-jvm", "seedUsers": 10, "userCount": 10, "attrs": ["email"],
+                 "dumpBytes": 1024, "postgresVersion": "PostgreSQL 19"},
+        "seeds": {
+            name: {"key": f"seed-{name}", "label": f"{LABELS[name]} seed", "seedUsers": 10,
+                   "userCount": 10, "attrs": ["email"], "dumpBytes": 1024,
+                   "postgresVersion": "PostgreSQL 19"}
+            for name in LABELS
+        },
+        "variants": {name: variant(name) for name in LABELS},
         "warnings": [],
         "valid": True,
     }
@@ -77,6 +103,9 @@ class SitegenTest(unittest.TestCase):
 
             index = (out / "index.html").read_text(encoding="utf-8")
             self.assertIn("run-1", index)
+            self.assertIn("Syncope 4.1.5 JVM", index)
+            self.assertIn("Syncope 4.2.0 JVM", index)
+            self.assertIn("Syncope 5.0 Native", index)
             self.assertIn("throughput-chart", index)
             self.assertTrue((out / "runs" / "run-1.html").is_file())
             self.assertTrue((out / "methodology.html").is_file())

@@ -26,7 +26,7 @@ from .runtime import (
     start_core,
     start_postgres,
 )
-from .seed import SeedInfo, ensure_seed
+from .seed import SeedInfo, ensure_seeds
 from .util import (
     CommandError,
     docker_name,
@@ -45,7 +45,9 @@ from .util import (
 
 
 def run_benchmarks(settings: Settings, docker: Docker) -> list[Path]:
-    for name in sorted({"jvm", "postgres", *settings.variants}):
+    needed = {"postgres", *settings.variants}
+    needed.update(settings.seed_variant_for(variant) for variant in settings.variants)
+    for name in sorted(needed):
         docker.ensure_image(settings.images[name], pull=settings.pull)
 
     if docker.port_in_use(settings.port):
@@ -54,7 +56,7 @@ def run_benchmarks(settings: Settings, docker: Docker) -> list[Path]:
         )
 
     _ensure_gatling_built(settings)
-    seed = ensure_seed(settings, docker)
+    seeds = ensure_seeds(settings, docker)
 
     run_dirs: list[Path] = []
     for repetition in range(settings.repeat):
@@ -63,7 +65,7 @@ def run_benchmarks(settings: Settings, docker: Docker) -> list[Path]:
             order = list(reversed(order))
         run_id = _run_id(settings, repetition)
         log(f"=== Run {run_id} (order: {', '.join(order)}) ===")
-        run_dirs.append(_run_once(settings, docker, seed, run_id, order))
+        run_dirs.append(_run_once(settings, docker, seeds, run_id, order))
     return run_dirs
 
 
@@ -80,7 +82,7 @@ def _run_id(settings: Settings, repetition: int) -> str:
 def _run_once(
     settings: Settings,
     docker: Docker,
-    seed: SeedInfo,
+    seeds: dict[str, SeedInfo],
     run_id: str,
     order: list[str],
 ) -> Path:
@@ -98,15 +100,8 @@ def _run_once(
         "hardware": collect_hardware(),
         "software": collect_software(settings, docker),
         "config": settings.public_dict(),
-        "seed": {
-            "key": seed.key,
-            "dumpSha256": seed.meta.get("dumpSha256"),
-            "seedUsers": seed.meta.get("seedUsers"),
-            "userCount": seed.meta.get("userCount"),
-            "attrs": seed.meta.get("attrs", []),
-            "dumpBytes": seed.meta.get("dumpBytes"),
-            "postgresVersion": seed.meta.get("postgresVersion"),
-        },
+        "seeds": {variant: seeds[variant].meta for variant in order},
+        "seed": seeds[order[0]].meta if order else {},
         "variants": {},
         "warnings": [],
     }
@@ -117,18 +112,22 @@ def _run_once(
         for variant in order:
             variant_started = iso()
             try:
-                summary = _run_variant(settings, docker, seed, run_id, network, variant)
+                summary = _run_variant(settings, docker, seeds[variant], run_id, network, variant)
             except Exception as exc:  # keep the other variant and a useful run.json
                 warn(f"{variant} variant failed: {exc}")
+                variant_config = settings.variant(variant)
                 summary = {
                     "status": "error",
                     "variant": variant,
-                    "image": settings.images[variant],
+                    "label": variant_config.get("label", variant),
+                    "runtime": variant_config.get("runtime", "jvm"),
+                    "baseline": bool(variant_config.get("baseline")),
+                    "image": variant_config["image"],
                     "startedAt": variant_started,
                     "finishedAt": iso(),
                     "error": str(exc),
                 }
-                run_meta["warnings"].append(f"{variant} variant failed: {exc}")
+                run_meta["warnings"].append(f"{summary['label']} variant failed: {exc}")
             run_meta["variants"][variant] = summary
             write_json(run_dir / "run.json", run_meta)
     finally:
@@ -140,18 +139,19 @@ def _run_once(
     run_meta["finishedAt"] = iso()
     for variant in order:
         summary = run_meta["variants"].get(variant, {})
+        label = summary.get("label") or settings.variant(variant).get("label", variant)
         if summary.get("status") != "ok":
-            run_meta["warnings"].append(f"{variant} did not complete successfully")
+            run_meta["warnings"].append(f"{label} did not complete successfully")
             continue
         error_rate = float(summary.get("metrics", {}).get("requests", {}).get("errorRate", 0.0))
         if error_rate > settings.max_error_rate:
             run_meta["warnings"].append(
-                f"{variant} error rate {error_rate:.2%} exceeds {settings.max_error_rate:.2%}"
+                f"{label} error rate {error_rate:.2%} exceeds {settings.max_error_rate:.2%}"
             )
         measured = float(summary.get("metrics", {}).get("measuredSeconds", 0.0))
         if measured < settings.measure_seconds * 0.8:
             run_meta["warnings"].append(
-                f"{variant} measured window was only {measured:.0f}s "
+                f"{label} measured window was only {measured:.0f}s "
                 f"(expected about {settings.measure_seconds}s)"
             )
 
@@ -178,6 +178,10 @@ def _run_variant(
     network: str,
     variant: str,
 ) -> dict[str, Any]:
+    variant_config = settings.variant(variant)
+    label = variant_config.get("label", variant)
+    image = variant_config["image"]
+    runtime = variant_config.get("runtime", "jvm")
     variant_dir = ensure_dir(settings.results_dir / run_id / variant)
     pg_name = docker_name(f"syncoperf-{run_id}-{variant}-pg")
     core_name = docker_name(f"syncoperf-{run_id}-{variant}-core")
@@ -211,13 +215,16 @@ def _run_variant(
             settings.postgres.get("user", "syncope"),
             "syncope",
         )
-        if restored_count < settings.seed_users:
+        if restored_count < 0:
+            warn(f"could not determine the restored user count for {label}")
+        elif restored_count < settings.seed_users:
             raise RuntimeError(
                 f"restored database has {restored_count} users, expected at least {settings.seed_users}"
             )
-        log(f"Restored database contains {restored_count} users")
+        else:
+            log(f"Restored database contains {restored_count} users")
 
-        log_variant_start(variant, settings.images[variant], pg_name)
+        log_variant_start(label, image, pg_name)
         started_at = time.time()
         start_core(
             docker,
@@ -246,13 +253,13 @@ def _run_variant(
         startup_ms = round((ready_at - started_at) * 1000.0, 1)
         self_ms = round((self_at - started_at) * 1000.0, 1)
         log(
-            f"{variant} ready in {startup_ms / 1000.0:.2f}s "
+            f"{label} ready in {startup_ms / 1000.0:.2f}s "
             f"(self {self_ms / 1000.0:.2f}s, probe attempts {probe.attempts})"
         )
 
         attrs = probe.attrs
         if attrs != list(seed.meta.get("attrs", [])):
-            warn(f"{variant} probe attributes changed from {seed.meta.get('attrs')} to {attrs}")
+            warn(f"{label} probe attributes changed from {seed.meta.get('attrs')} to {attrs}")
         schemas = sorted(schema.get("key", "") for schema in rest.plain_schemas())
 
         startup = {
@@ -268,13 +275,13 @@ def _run_variant(
         log(f"Settling for {settings.settle_seconds}s before the idle memory read")
         time.sleep(settings.settle_seconds)
         idle_bytes = idle_memory(docker, core_name)
-        log(f"{variant} idle memory: {human_bytes(idle_bytes)}")
+        log(f"{label} idle memory: {human_bytes(idle_bytes)}")
 
         sampler = ResourceSampler(docker, core_name, settings.resource_sample_interval)
         sampler.start()
 
         if settings.warmup_seconds > 0:
-            log(f"{variant} warm-up: {human_duration(settings.warmup_seconds)}")
+            log(f"{label} warm-up: {human_duration(settings.warmup_seconds)}")
             warmup_dir = _run_gatling(
                 settings,
                 variant_dir,
@@ -286,9 +293,9 @@ def _run_variant(
             )
             shutil.rmtree(warmup_dir, ignore_errors=True)
         else:
-            log(f"{variant} warm-up skipped (warmupSeconds=0)")
+            log(f"{label} warm-up skipped (warmupSeconds=0)")
 
-        log(f"{variant} measured run: {human_duration(settings.measure_seconds)}")
+        log(f"{label} measured run: {human_duration(settings.measure_seconds)}")
         report_dir = _run_gatling(
             settings,
             variant_dir,
@@ -307,7 +314,7 @@ def _run_variant(
         shutil.rmtree(report_dir, ignore_errors=True)
 
         sampler.stop()
-        resources = sampler.summary(docker.image_size(settings.images[variant]))
+        resources = sampler.summary(docker.image_size(image))
         resources["idleMemoryBytes"] = idle_bytes
         write_json(variant_dir / "resources.json", resources)
 
@@ -326,8 +333,13 @@ def _run_variant(
         summary = {
             "status": "ok",
             "variant": variant,
-            "image": settings.images[variant],
-            "imageId": docker.image_id(settings.images[variant]),
+            "label": label,
+            "runtime": runtime,
+            "baseline": bool(variant_config.get("baseline")),
+            "seedVariant": seed.meta.get("seedVariant"),
+            "seedKey": seed.key,
+            "image": image,
+            "imageId": docker.image_id(image),
             "startedAt": startup["containerStartedAt"],
             "finishedAt": iso(),
             "startup": startup,
@@ -342,7 +354,7 @@ def _run_variant(
             "userCountAfter": final_count,
         }
         write_json(variant_dir / "summary.json", summary)
-        log_variant_end(variant)
+        log_variant_end(label)
         return summary
     except Exception:
         if sampler is not None:

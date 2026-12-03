@@ -14,7 +14,9 @@ from .util import log
 
 
 def core_env(settings: Settings, pg_name: str, variant: str) -> dict[str, str]:
+    variant_config = settings.variant(variant)
     env = dict(settings.core.get("env", {}))
+    env.update(variant_config.get("env", {}))
     env["DB_URL"] = f"jdbc:postgresql://{pg_name}:5432/syncope?stringtype=unspecified"
     env["DB_USER"] = settings.postgres.get("user", "syncope")
     env["DB_PASSWORD"] = settings.postgres.get("password", "syncope")
@@ -24,7 +26,7 @@ def core_env(settings: Settings, pg_name: str, variant: str) -> dict[str, str]:
     # harness. Keep these in sync when a custom image is built with a different admin password.
     env["KEYMASTER_USERNAME"] = settings.admin_user
     env["KEYMASTER_PASSWORD"] = settings.admin_password
-    if variant == "jvm":
+    if variant_config.get("runtime", "jvm") == "jvm":
         env["JAVA_OPTS"] = settings.core.get("jvmOpts", "")
     return env
 
@@ -80,7 +82,7 @@ def start_core(
     core = settings.core
     docker.run_container(
         name=name,
-        image=settings.images[variant],
+        image=settings.variant(variant)["image"],
         network=network,
         env=core_env(settings, pg_name, variant),
         ports=[(settings.port, 8080)],

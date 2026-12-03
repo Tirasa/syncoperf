@@ -288,7 +288,18 @@ class Docker:
         return result.stdout.strip()
 
     def syncope_user_count(self, name: str, user: str, database: str) -> int:
-        value = self.psql(name, "SELECT count(*) FROM syncopeuser", user, database)
+        # 4.1 (OpenJPA) and 5.0 (Hibernate) may use different table-name casing; resolve it
+        # from the catalog instead of hardcoding one spelling.
+        table = self.psql(
+            name,
+            "SELECT table_name FROM information_schema.tables "
+            "WHERE lower(table_name) = 'syncopeuser' LIMIT 1",
+            user,
+            database,
+        )
+        if not table:
+            return -1
+        value = self.psql(name, f'SELECT count(*) FROM "{table}"', user, database)
         return int(value)
 
     def vacuum_analyze(self, name: str, user: str, database: str) -> None:

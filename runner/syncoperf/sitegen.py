@@ -14,7 +14,9 @@ from .config import PROJECT_ROOT, Settings
 from .util import ensure_dir, human_bytes, human_duration, iso, read_json, write_json
 
 CHART_JS = "https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"
-VARIANT_LABELS = {"jvm": "JVM", "native": "Native"}
+PALETTE = ["#2457d6", "#0b8f6a", "#b26a00", "#7b4fbf", "#c2410c", "#0e7490"]
+DEFAULT_LABELS = {"jvm": "JVM", "native": "Native"}
+DEFAULT_RUNTIMES = {"native": "native"}
 
 
 def _e(value: Any) -> str:
@@ -154,6 +156,35 @@ def _variant(run: dict[str, Any], name: str) -> dict[str, Any]:
     return run.get("variants", {}).get(name, {}) or {}
 
 
+def _variant_names(run: dict[str, Any]) -> list[str]:
+    return list(run.get("variants", {}).keys())
+
+
+def _ok_variant_names(run: dict[str, Any]) -> list[str]:
+    return [name for name in _variant_names(run) if _variant(run, name).get("status") == "ok"]
+
+
+def _variant_label(run: dict[str, Any], name: str) -> str:
+    variant = _variant(run, name)
+    configured = run.get("config", {}).get("variants", {}).get(name, {})
+    return variant.get("label") or configured.get("label") or DEFAULT_LABELS.get(name, name)
+
+
+def _variant_runtime(run: dict[str, Any], name: str) -> str:
+    variant = _variant(run, name)
+    configured = run.get("config", {}).get("variants", {}).get(name, {})
+    return variant.get("runtime") or configured.get("runtime") or DEFAULT_RUNTIMES.get(name, "jvm")
+
+
+def _baseline_name(run: dict[str, Any]) -> str | None:
+    names = _variant_names(run)
+    for name in names:
+        configured = run.get("config", {}).get("variants", {}).get(name, {})
+        if _variant(run, name).get("baseline") or configured.get("baseline"):
+            return name
+    return names[0] if names else None
+
+
 def _metric(variant: dict[str, Any], key: str) -> Any:
     if key == "throughput":
         return variant.get("metrics", {}).get("requests", {}).get("throughput")
@@ -170,19 +201,21 @@ def _metric(variant: dict[str, Any], key: str) -> Any:
 
 def _variant_card(run: dict[str, Any], name: str) -> str:
     variant = _variant(run, name)
-    label = VARIANT_LABELS[name]
-    css = "variant-card native" if name == "native" else "variant-card"
+    label = _variant_label(run, name)
+    runtime = _variant_runtime(run, name)
+    css = "variant-card native" if runtime == "native" else "variant-card"
+    tag = "Native" if runtime == "native" else "JVM"
     if variant.get("status") != "ok":
         return f"""
 <div class="card {css}">
-  <span class="tag">{label}</span>
-  <h2>{label}</h2>
+  <span class="tag">{tag}</span>
+  <h2>{_e(label)}</h2>
   <p class="sub">Variant did not complete: {_e(variant.get("error", "no result"))}</p>
 </div>"""
     return f"""
 <div class="card {css}">
-  <span class="tag">{label}</span>
-  <h2>{label}</h2>
+  <span class="tag">{tag}</span>
+  <h2>{_e(label)}</h2>
   <p class="sub">{_e(variant.get("image", ""))}</p>
   <div class="grid three" style="margin-top:1rem">
     <div class="metric"><span class="label">Throughput</span><span class="value">{_num(_metric(variant, "throughput"), 1)}</span><span class="note">requests/s</span></div>
@@ -201,25 +234,68 @@ def _human_mib(value: Any) -> str:
     return f"{float(value) / (1024 * 1024):,.1f} MiB"
 
 
-def _comparison_strip(run: dict[str, Any]) -> str:
-    jvm = _variant(run, "jvm")
-    native = _variant(run, "native")
+def _format_metric(key: str, value: Any) -> str:
+    if key == "throughput":
+        return _num(value, 1)
+    if key in ("p50", "p95", "p99"):
+        return _ms(value)
+    if key == "startup":
+        return _seconds(value)
+    if key == "peakMemory":
+        return _human_mib(value)
+    if key == "errorRate":
+        return _pct(value)
+    return _num(value, 1)
+
+
+def _comparison_table(run: dict[str, Any]) -> str:
+    names = _variant_names(run)
+    if not names:
+        return ""
+    baseline = _baseline_name(run)
+    others = [name for name in names if name != baseline]
     rows = [
-        ("Throughput", "throughput", True, "req/s"),
-        ("p95 latency", "p95", False, "ms"),
-        ("p99 latency", "p99", False, "ms"),
-        ("Startup", "startup", False, "s"),
-        ("Peak memory", "peakMemory", False, "bytes"),
+        ("Throughput", "throughput", True),
+        ("p95 latency", "p95", False),
+        ("p99 latency", "p99", False),
+        ("Startup", "startup", False),
+        ("Peak memory", "peakMemory", False),
+        ("Error rate", "errorRate", False),
     ]
-    cells = []
-    for label, key, higher, _unit in rows:
-        cells.append(
-            f'<div class="card"><div class="metric">'
-            f'<span class="label">{_e(label)}</span>'
-            f'<span class="value">{_delta(_metric(native, key), _metric(jvm, key), higher_is_better=higher)}</span>'
-            f'<span class="note">native vs JVM</span></div></div>'
-        )
-    return f'<div class="grid auto">{"".join(cells)}</div>'
+    header = "<th>Metric</th>"
+    if baseline:
+        header += f"<th>{_e(_variant_label(run, baseline))}</th>"
+    for name in others:
+        header += f"<th>{_e(_variant_label(run, name))}</th><th>Δ vs baseline</th>"
+
+    body = []
+    for label, key, higher_is_better in rows:
+        cells = [f'<td>{_e(label)}</td>']
+        if baseline:
+            baseline_value = _metric(_variant(run, baseline), key)
+            cells.append(f'<td class="num">{_format_metric(key, baseline_value)}</td>')
+            for name in others:
+                value = _metric(_variant(run, name), key)
+                cells.append(
+                    f'<td class="num">{_format_metric(key, value)}</td>'
+                    f'<td>{_delta(value, baseline_value, higher_is_better=higher_is_better)}</td>'
+                )
+        else:
+            for name in names:
+                cells.append(f'<td class="num">{_format_metric(key, _metric(_variant(run, name), key))}</td>')
+        body.append("<tr>" + "".join(cells) + "</tr>")
+
+    return f"""
+<div class="section">
+  <div class="section-head"><h2>Comparison</h2>
+  <p>Deltas are relative to {_e(_variant_label(run, baseline)) if baseline else "the first variant"}.</p></div>
+  <div class="table-wrap">
+    <table>
+      <thead><tr>{header}</tr></thead>
+      <tbody>{"".join(body)}</tbody>
+    </table>
+  </div>
+</div>"""
 
 
 def _chart_cards() -> str:
@@ -234,7 +310,7 @@ def _chart_cards() -> str:
 
 def _request_names(run: dict[str, Any]) -> list[str]:
     names: set[str] = set()
-    for name in ("jvm", "native"):
+    for name in _variant_names(run):
         names.update(_variant(run, name).get("metrics", {}).get("byRequest", {}).keys())
     return sorted(names)
 
@@ -245,15 +321,14 @@ def _request_series(run: dict[str, Any], name: str) -> list[float]:
 
 
 def _chart_data(run: dict[str, Any]) -> dict[str, Any]:
-    names = [name for name in ("jvm", "native") if _variant(run, name).get("status") == "ok"]
-    labels = [VARIANT_LABELS[name] for name in names]
-    jvm = _variant(run, "jvm")
-    native = _variant(run, "native")
+    names = _ok_variant_names(run)
+    labels = [_variant_label(run, name) for name in names]
     data: dict[str, Any] = {
         "page": "run",
         "runId": run.get("runId"),
         "variants": names,
         "labels": labels,
+        "palette": PALETTE[: len(names)],
         "throughput": [_metric(_variant(run, name), "throughput") or 0 for name in names],
         "latency": {
             "p50": [_metric(_variant(run, name), "p50") or 0 for name in names],
@@ -269,47 +344,59 @@ def _chart_data(run: dict[str, Any]) -> dict[str, Any]:
     if request_names:
         data["requestNames"] = request_names
         data["requestThroughput"] = {
-            "jvm": _request_series(run, "jvm"),
-            "native": _request_series(run, "native"),
+            name: _request_series(run, name) for name in names
         }
-    if jvm.get("metrics", {}).get("timeline") and native.get("metrics", {}).get("timeline"):
-        data["timeline"] = {
-            "jvm": jvm["metrics"]["timeline"],
-            "native": native["metrics"]["timeline"],
-        }
+    timeline = {
+        name: _variant(run, name).get("metrics", {}).get("timeline", [])
+        for name in names
+    }
+    timeline = {name: rows for name, rows in timeline.items() if rows}
+    if timeline:
+        data["timeline"] = timeline
     return data
 
 
 def _all_runs_table(runs: list[dict[str, Any]]) -> str:
+    variant_names: list[str] = []
+    labels: dict[str, str] = {}
+    for run in runs:
+        for name in _variant_names(run):
+            if name not in labels:
+                variant_names.append(name)
+                labels[name] = _variant_label(run, name)
+
     rows = []
     for run in runs:
-        jvm = _variant(run, "jvm")
-        native = _variant(run, "native")
         slug = run.get("_slug", run.get("runId", ""))
+        cells = []
+        for name in variant_names:
+            variant = _variant(run, name)
+            if variant.get("status") == "ok":
+                cells.append(
+                    f'<td class="num">{_num(_metric(variant, "throughput"), 1)} req/s'
+                    f'<br><span class="small muted">p95 {_ms(_metric(variant, "p95"))}'
+                    f' · {_seconds(_metric(variant, "startup"))}</span></td>'
+                )
+            else:
+                cells.append('<td class="num muted">n/a</td>')
         rows.append(
             "<tr>"
             f'<td><a href="runs/{_e(slug)}.html">{_e(run.get("runId", slug))}</a></td>'
             f'<td>{_e(_date(run.get("startedAt")))}</td>'
             f'<td>{_e(run.get("profile", ""))}</td>'
             f'<td>{_e(run.get("hardware", {}).get("cpu", {}).get("model", ""))}</td>'
-            f'<td class="num">{_num(_metric(jvm, "throughput"), 1)}</td>'
-            f'<td class="num">{_num(_metric(native, "throughput"), 1)}</td>'
-            f'<td>{_delta(_metric(native, "throughput"), _metric(jvm, "throughput"), higher_is_better=True)}</td>'
-            f'<td class="num">{_ms(_metric(jvm, "p95"))}</td>'
-            f'<td class="num">{_ms(_metric(native, "p95"))}</td>'
-            f'<td class="num">{_seconds(_metric(jvm, "startup"))} / {_seconds(_metric(native, "startup"))}</td>'
-            f'<td class="num">{_human_mib(_metric(jvm, "peakMemory"))} / {_human_mib(_metric(native, "peakMemory"))}</td>'
-            f'<td>{_badge(run.get("valid"))}</td>'
+            + "".join(cells)
+            + f'<td>{_badge(run.get("valid"))}</td>'
             "</tr>"
         )
+
+    header = "".join(f"<th>{_e(labels[name])}</th>" for name in variant_names)
     return f"""
 <div class="table-wrap">
 <table>
 <thead><tr>
 <th>Run</th><th>Date</th><th>Profile</th><th>CPU</th>
-<th>JVM req/s</th><th>Native req/s</th><th>Δ</th>
-<th>JVM p95</th><th>Native p95</th>
-<th>Startup J/N</th><th>Peak RSS J/N</th><th>Status</th>
+{header}<th>Status</th>
 </tr></thead>
 <tbody>{''.join(rows)}</tbody>
 </table>
@@ -328,6 +415,7 @@ def _environment(run: dict[str, Any]) -> str:
     hardware = run.get("hardware", {})
     software = run.get("software", {})
     seed = run.get("seed", {})
+    seeds = run.get("seeds", {})
     images = software.get("images", {})
     core_env = run.get("config", {}).get("core", {}).get("env", {})
     pool = f"{core_env.get('DB_POOL_MAX', 'n/a')} / {core_env.get('DB_POOL_MIN', 'n/a')}"
@@ -336,6 +424,28 @@ def _environment(run: dict[str, Any]) -> str:
         f" <span class=\"muted small\">{_e((info.get('id') or '')[:19])}</span></dd>"
         for name, info in images.items()
     )
+
+    seed_items: list[str] = []
+    seen_seeds: set[str] = set()
+    for name, item in seeds.items():
+        key = item.get("key", name)
+        if key in seen_seeds:
+            continue
+        seen_seeds.add(key)
+        label = item.get("label") or _variant_label(run, name)
+        attrs = ", ".join(item.get("attrs", [])) or "none"
+        seed_items.append(
+            f"<li><strong>{_e(label)}</strong>: {_num(item.get('seedUsers'))} users"
+            f" · {_e(attrs)} · {_e(item.get('postgresVersion'))}"
+            f" · dump {_e(human_bytes(item.get('dumpBytes')))}</li>"
+        )
+    if not seed_items and seed:
+        seed_items.append(
+            f"<li><strong>Dataset</strong>: {_num(seed.get('seedUsers'))} users"
+            f" · {_e(', '.join(seed.get('attrs', [])) or 'none')}"
+            f" · {_e(seed.get('postgresVersion'))}"
+            f" · dump {_e(human_bytes(seed.get('dumpBytes')))}</li>"
+        )
     return f"""
 <div class="grid two section">
   <div class="card">
@@ -355,11 +465,7 @@ def _environment(run: dict[str, Any]) -> str:
     <dl class="kv">
       <dt>Profile</dt><dd>{_e(run.get("profile"))}</dd>
       <dt>DB pool max/min</dt><dd>{_e(pool)}</dd>
-      <dt>Seed key</dt><dd><code>{_e(seed.get("key"))}</code></dd>
-      <dt>Seeded users</dt><dd>{_num(seed.get("seedUsers"))} (count {_num(seed.get("userCount"))})</dd>
-      <dt>Attributes</dt><dd>{_e(", ".join(seed.get("attrs", [])))}</dd>
-      <dt>PostgreSQL</dt><dd>{_e(seed.get("postgresVersion"))}</dd>
-      <dt>Dump size</dt><dd>{_e(human_bytes(seed.get("dumpBytes")))}</dd>
+      <dt>Datasets</dt><dd><ul class="small" style="margin:0;padding-left:1.1rem">{''.join(seed_items)}</ul></dd>
       {image_lines}
     </dl>
   </div>
@@ -368,35 +474,38 @@ def _environment(run: dict[str, Any]) -> str:
 
 def _request_table(run: dict[str, Any]) -> str:
     names = _request_names(run)
-    if not names:
+    variants = _ok_variant_names(run)
+    if not names or not variants:
         return ""
-    jvm = _variant(run, "jvm").get("metrics", {}).get("byRequest", {})
-    native = _variant(run, "native").get("metrics", {}).get("byRequest", {})
+    by_request = {
+        name: _variant(run, name).get("metrics", {}).get("byRequest", {})
+        for name in variants
+    }
     rows = []
-    for name in names:
-        j = jvm.get(name, {})
-        n = native.get(name, {})
-        rows.append(
-            "<tr>"
-            f"<td><code>{_e(name)}</code></td>"
-            f'<td class="num">{_num(j.get("count"))}</td>'
-            f'<td class="num">{_num(j.get("throughput"), 1)}</td>'
-            f'<td class="num">{_ms(j.get("latency", {}).get("p95"))}</td>'
-            f'<td class="num">{_ms(j.get("latency", {}).get("p99"))}</td>'
-            f'<td class="num">{_num(n.get("count"))}</td>'
-            f'<td class="num">{_num(n.get("throughput"), 1)}</td>'
-            f'<td class="num">{_ms(n.get("latency", {}).get("p95"))}</td>'
-            f'<td class="num">{_ms(n.get("latency", {}).get("p99"))}</td>'
-            "</tr>"
-        )
+    for request in names:
+        cells = [f"<td><code>{_e(request)}</code></td>"]
+        for name in variants:
+            item = by_request[name].get(request, {})
+            cells.append(
+                f'<td class="num">{_num(item.get("count"))}</td>'
+                f'<td class="num">{_num(item.get("throughput"), 1)}</td>'
+                f'<td class="num">{_ms(item.get("latency", {}).get("p95"))}</td>'
+                f'<td class="num">{_ms(item.get("latency", {}).get("p99"))}</td>'
+            )
+        rows.append("<tr>" + "".join(cells) + "</tr>")
+
+    header = "".join(
+        f'<th colspan="4">{_e(_variant_label(run, name))}</th>' for name in variants
+    )
+    subheader = "".join("<th>Count</th><th>req/s</th><th>p95</th><th>p99</th>" for _ in variants)
     return f"""
 <div class="section">
   <div class="section-head"><h2>Per-request breakdown</h2><p>Counts, throughput and latency by Gatling request.</p></div>
   <div class="table-wrap">
     <table>
       <thead>
-        <tr><th rowspan="2">Request</th><th colspan="4">JVM</th><th colspan="4">Native</th></tr>
-        <tr><th>Count</th><th>req/s</th><th>p95</th><th>p99</th><th>Count</th><th>req/s</th><th>p95</th><th>p99</th></tr>
+        <tr><th rowspan="2">Request</th>{header}</tr>
+        <tr>{subheader}</tr>
       </thead>
       <tbody>{''.join(rows)}</tbody>
     </table>
@@ -407,15 +516,14 @@ def _request_table(run: dict[str, Any]) -> str:
 def _raw_links(run: dict[str, Any]) -> str:
     slug = _e(run.get("_slug", run.get("runId", "")))
     links = []
-    for name in ("jvm", "native"):
-        if _variant(run, name).get("status") != "ok":
-            continue
+    for name in _ok_variant_names(run):
+        label = _variant_label(run, name)
         prefix = f"{slug}/{name}"
-        links.append(f'<a href="{prefix}/gatling/index.html">Gatling report ({_e(VARIANT_LABELS[name])})</a>')
-        links.append(f'<a href="{prefix}/metrics.json">metrics.json ({_e(VARIANT_LABELS[name])})</a>')
-        links.append(f'<a href="{prefix}/startup.json">startup.json ({_e(VARIANT_LABELS[name])})</a>')
-        links.append(f'<a href="{prefix}/resources.json">resources.json ({_e(VARIANT_LABELS[name])})</a>')
-        links.append(f'<a href="{prefix}/server-tail.log">server tail ({_e(VARIANT_LABELS[name])})</a>')
+        links.append(f'<a href="{prefix}/gatling/index.html">Gatling report ({_e(label)})</a>')
+        links.append(f'<a href="{prefix}/metrics.json">metrics.json ({_e(label)})</a>')
+        links.append(f'<a href="{prefix}/startup.json">startup.json ({_e(label)})</a>')
+        links.append(f'<a href="{prefix}/resources.json">resources.json ({_e(label)})</a>')
+        links.append(f'<a href="{prefix}/server-tail.log">server tail ({_e(label)})</a>')
     return f'<div class="raw-links">{"".join(links)}</div>'
 
 
@@ -426,7 +534,7 @@ def _render_run(run: dict[str, Any]) -> str:
   <div>
     <h1>{_e(run.get("runId", slug))}</h1>
     <p class="lead">{_e(run.get("profile", ""))} profile · {_e(_date(run.get("startedAt")))}<br>
-    JVM versus GraalVM Native Image, both on PostgreSQL 19 with the same restored dump.</p>
+    Syncope variants compared on PostgreSQL 19, each restored from its own version-appropriate dump.</p>
     <div class="meta">
       {_badge(run.get("valid"))}
       <span class="pill">{_e(run.get("hardware", {}).get("cpu", {}).get("model", ""))}</span>
@@ -441,8 +549,8 @@ def _render_run(run: dict[str, Any]) -> str:
   </div>
 </div>
 {_warnings(run)}
-<div class="grid two">{_variant_card(run, "jvm")}{_variant_card(run, "native")}</div>
-{_comparison_strip(run)}
+<div class="grid auto">{''.join(_variant_card(run, name) for name in _variant_names(run))}</div>
+{_comparison_table(run)}
 {_chart_cards()}
 <div class="grid two section">
   <div class="card chart-card"><h2>Throughput by request</h2><p class="sub">Which operation dominates.</p><div class="chart"><canvas id="requests-chart"></canvas></div></div>
@@ -455,7 +563,7 @@ def _render_run(run: dict[str, Any]) -> str:
         title=f'{run.get("runId", slug)} · Syncope perf',
         body=body,
         base="../",
-        description="Syncope Core JVM vs Native benchmark run",
+        description="Syncope variants benchmark run",
         chart_data=_chart_data(run),
     )
 
@@ -480,19 +588,27 @@ make site</pre>
         )
 
     latest = runs[0]
-    title = (settings.site.get("title") if settings else None) or "Apache Syncope: Core JVM vs Core Native"
+    title = (settings.site.get("title") if settings else None) or "Apache Syncope: JVM vs Native"
     description = (
         settings.site.get("description") if settings else None
-    ) or "Reproducible performance comparison of Syncope Core on the JVM and Syncope Core Native."
+    ) or "Reproducible performance comparison of Syncope variants."
+    latest_labels = [_variant_label(latest, name) for name in _variant_names(latest)]
+    page_title = title
+    if latest_labels:
+        page_title = "Apache Syncope: " + " vs ".join(
+            label.removeprefix("Syncope ") for label in latest_labels
+        )
     body = f"""
 <div class="hero">
   <div>
-    <h1>{_e(title)}</h1>
-    <p class="lead">{_e(description)} Both variants run against the same PostgreSQL 19 dump,
-    with the same resource limits and the same Gatling workload.</p>
+    <h1>{_e(page_title)}</h1>
+    <p class="lead">{_e(description)} Each Syncope version gets its own fresh PostgreSQL 19
+    container and version-appropriate dump, with the same resource limits and the same Gatling
+    workload.</p>
     <div class="meta">
       <span class="pill good">latest: {_e(_date(latest.get("startedAt")))}</span>
       <span class="pill">{_e(latest.get("profile"))} profile</span>
+      <span class="pill">{_e(" · ".join(_variant_label(latest, name) for name in _variant_names(latest)))}</span>
       <span class="pill">{_e(latest.get("hardware", {}).get("cpu", {}).get("model", ""))}</span>
       <span class="pill">{_num(latest.get("seed", {}).get("seedUsers"))} seeded users</span>
       {_badge(latest.get("valid"))}
@@ -502,14 +618,14 @@ make site</pre>
     <h2>How to read this</h2>
     <p class="sub">Throughput and latency come from the measured Gatling window; startup is the time
     to the first authenticated write; memory is the container cgroup peak.</p>
-    <p class="sub" style="margin-top:.7rem">A positive throughput delta is good for native; a negative
-    latency, startup or memory delta is good for native.</p>
+    <p class="sub" style="margin-top:.7rem">Deltas are relative to the configured baseline
+    (Syncope 5.0 JVM). Positive throughput is good; negative latency, startup and memory are good.</p>
     <p class="sub" style="margin-top:.7rem"><a href="methodology.html">Read the methodology →</a></p>
   </div>
 </div>
 {_warnings(latest)}
-<div class="grid two">{_variant_card(latest, "jvm")}{_variant_card(latest, "native")}</div>
-{_comparison_strip(latest)}
+<div class="grid auto">{''.join(_variant_card(latest, name) for name in _variant_names(latest))}</div>
+{_comparison_table(latest)}
 {_chart_cards()}
 <div class="grid two section">
   <div class="card chart-card"><h2>Throughput by request</h2><p class="sub">Latest run.</p><div class="chart"><canvas id="requests-chart"></canvas></div></div>
@@ -521,7 +637,7 @@ make site</pre>
 </div>
 """
     return _page(
-        title=title,
+        title=page_title,
         body=body,
         base="",
         description=description,
@@ -530,12 +646,12 @@ make site</pre>
 
 
 def _methodology(settings: Settings | None) -> str:
-    title = (settings.site.get("title") if settings else None) or "Apache Syncope: Core JVM vs Core Native"
+    title = (settings.site.get("title") if settings else None) or "Apache Syncope: JVM vs Native"
     body = f"""
 <div class="hero">
   <div>
     <h1>Methodology</h1>
-    <p class="lead">What is measured, how the two variants are isolated, and what can make a result
+    <p class="lead">What is measured, how the variants are isolated, and what can make a result
     misleading.</p>
   </div>
 </div>
@@ -565,15 +681,16 @@ def _methodology(settings: Settings | None) -> str:
     <code>email</code> plus any additional mandatory user attributes required by the image (it
     discovers them while probing user creation). It verifies the count, runs
     <code>VACUUM (ANALYZE)</code> and dumps the database with <code>pg_dump -Fc</code>. Each
-    variant restores the same dump into a fresh PostgreSQL 19 container and runs
-    <code>VACUUM (ANALYZE)</code> again before starting Core.</p>
+    Syncope version gets its own dump and a fresh PostgreSQL 19 container; variants sharing a
+    version (for example 5.0 JVM and 5.0 Native) restore the same dump. The data size and shape
+    are the same, but 4.1/4.2 (OpenJPA) and 5.0 (Hibernate) use different schemas.</p>
   </div>
   <div class="card">
     <h2>Resource isolation</h2>
-    <p class="sub">Both Core containers get the same <code>--cpus</code>, <code>--memory</code>
-    and <code>--memory-swap</code>. The JVM runs with a fixed 2 GiB heap; Native Image has no
-    heap. PostgreSQL gets its own container and limits, identical for both variants. Runs are
-    sequential, so the two Core instances never compete for CPU.</p>
+    <p class="sub">All Core containers get the same <code>--cpus</code>, <code>--memory</code>
+    and <code>--memory-swap</code>. JVM variants run with a fixed 2 GiB heap; Native Image has no
+    heap. PostgreSQL gets its own container and limits, identical for all variants. Runs are
+    sequential, so two Core instances never compete for CPU.</p>
   </div>
   <div class="card">
     <h2>Measurement window</h2>
@@ -585,14 +702,16 @@ def _methodology(settings: Settings | None) -> str:
   <div class="card">
     <h2>Fairness caveats</h2>
     <ul class="small">
-      <li>Both images must come from the same Syncope source and configuration. The database
-      content comes from the JVM seed image; a native image built with different content is not a
-      valid comparison.</li>
+      <li>Within a Syncope version, the images must come from the same source and configuration;
+      the database content comes from that version's JVM seed image. Across versions, 4.1/4.2 and
+      5.0 use different persistence stacks and schemas, so the comparison is not purely a runtime
+      comparison.</li>
       <li>Gatling runs on the same host. On a small machine it can become the bottleneck; the
       recorded hardware and request rate make this visible.</li>
       <li>Audit is enabled and scheduled cleanup jobs run, as in a default deployment.</li>
       <li>Order effects (thermal, cache, background vacuum) are real. Use
-      <code>--order native,jvm</code> or <code>--repeat</code> to check them.</li>
+      <code>--order syncope415,syncope42,jvm,native</code> or <code>--repeat</code> to check
+      them.</li>
       <li>Latency is measured by Gatling on the host; it includes the network stack and the
       client, not only Core.</li>
     </ul>
@@ -631,7 +750,7 @@ def _copy_run_artifacts(run: dict[str, Any], out_dir: Path) -> None:
     source_dir = Path(run.get("_path", ""))
     if not source_dir.is_dir():
         return
-    for variant in ("jvm", "native"):
+    for variant in _variant_names(run):
         variant_dir = source_dir / variant
         if not variant_dir.is_dir():
             continue
