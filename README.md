@@ -92,10 +92,9 @@ mvn -pl docker/core -Pdocker -DskipTests package
 mvn -pl docker/core-native -Pdocker,native -DskipTests package
 ```
 
-Make sure both images come from the **same Syncope commit and configuration**. Do not compare a
-standard JVM image with the FIT-only native image (`-Pnative-core-fit`): the harness restores the
-database content produced by the JVM image, but the code and bundled resources would still
-differ.
+Make sure both images come from the **same Syncope commit and configuration**. The harness
+restores the database content produced by the JVM image; using a native image built from a
+different source or with different bundled content is not a valid comparison.
 
 The default `mvn` on some machines is not on the non-interactive `PATH`. The runner looks for
 `mvn`, then `$M2_HOME/bin/mvn`, then `/opt/apache-maven-3.10.2/bin/mvn`.
@@ -275,9 +274,9 @@ waits for a **probe user create/delete** to succeed. That is the startup milesto
 
 ### Seeding
 
-The seeder creates `perf000000` … `perfNNNNNN` with `email` and, when the image content requires
-them, `fullname`, `surname` and `userId`. It verifies the count, runs `VACUUM (ANALYZE)`, and dumps
-the database with `pg_dump -Fc`. The dump is cached under `seed/` and keyed by the profile, seed
+The seeder creates `perf000000` … `perfNNNNNN` with `email` plus any additional mandatory user
+attributes required by the image. It verifies the count, runs `VACUUM (ANALYZE)`, and dumps the
+database with `pg_dump -Fc`. The dump is cached under `seed/` and keyed by the profile, seed
 count, image IDs and seed settings. Delete `seed/` or pass `--force-seed` to regenerate it after
 changing images or seed settings.
 

@@ -561,9 +561,9 @@ def _methodology(settings: Settings | None) -> str:
   </div>
   <div class="card">
     <h2>Dataset</h2>
-    <p class="sub">The seeder creates <code>perf000000</code> … <code>perfNNNNNN</code> with the
-    schema set discovered on the image (the default content uses <code>email</code>; FIT content
-    also requires <code>fullname</code>, <code>surname</code> and <code>userId</code>). It runs
+    <p class="sub">The seeder creates <code>perf000000</code> … <code>perfNNNNNN</code> with
+    <code>email</code> plus any additional mandatory user attributes required by the image (it
+    discovers them while probing user creation). It verifies the count, runs
     <code>VACUUM (ANALYZE)</code> and dumps the database with <code>pg_dump -Fc</code>. Each
     variant restores the same dump into a fresh PostgreSQL 19 container and runs
     <code>VACUUM (ANALYZE)</code> again before starting Core.</p>
@@ -586,7 +586,8 @@ def _methodology(settings: Settings | None) -> str:
     <h2>Fairness caveats</h2>
     <ul class="small">
       <li>Both images must come from the same Syncope source and configuration. The database
-      content comes from the JVM seed image; a FIT-only native image is not a valid comparison.</li>
+      content comes from the JVM seed image; a native image built with different content is not a
+      valid comparison.</li>
       <li>Gatling runs on the same host. On a small machine it can become the bottleneck; the
       recorded hardware and request rate make this visible.</li>
       <li>Audit is enabled and scheduled cleanup jobs run, as in a default deployment.</li>

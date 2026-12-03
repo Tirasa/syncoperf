@@ -24,8 +24,8 @@ import java.util.concurrent.ThreadLocalRandom;
 
 /**
  * Payload and username helpers. The schema set is discovered by the Python orchestrator and
- * passed through {@code SYNCOPERF_ATTRS}; the default production content only has {@code email},
- * while the FIT content also requires {@code fullname}, {@code surname} and {@code userId}.
+ * passed through {@code SYNCOPERF_ATTRS}; the default content uses {@code email}, but the probe
+ * adds any mandatory attributes required by the image.
  */
 final class Support {
 
