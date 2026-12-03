@@ -191,7 +191,17 @@ directory.
    ```
 
 2. In **Settings → Pages**, set **Source** to **GitHub Actions**.
-3. Push a result:
+
+   > If the repository previously used **Deploy from a branch**, GitHub keeps its own
+   > `pages-build-deployment` workflow active. That workflow tries to Jekyll-build `docs/` and
+   > fails when the folder is absent (`No such file or directory ... /docs`). It is **not** this
+   > project's workflow. Switching the source to **GitHub Actions** stops it.
+
+3. If **Actions → Publish results site** has no runs, open it and use **Run workflow**
+   (`workflow_dispatch`). If the workflow is not listed at all, check
+   **Settings → Actions → General** and allow the required actions.
+
+4. Push a result:
 
    ```bash
    git add results/20261202T170000Z-standard
@@ -279,6 +289,13 @@ result is reused by every run until the images or the seed count change.
   version of their build host and the bundled `lib*.so` files from the image.
 - **A run is marked invalid** — check `warnings` in `run.json`; an error rate above 1% usually
   means the target or the load generator is saturated, not that one Core variant is "wrong".
+- **`pages-build-deployment` fails with `No such file or directory ... /docs`** — this is
+  GitHub's legacy Pages build, not the project's `Publish results site` workflow. Set
+  **Settings → Pages → Source** to **GitHub Actions**, then run the `Publish results site`
+  workflow manually once.
+- **`Publish results site` is not listed or never runs** — check
+  **Settings → Actions → General** and allow the required actions; then use
+  **Run workflow** on the `Publish results site` workflow.
 
 ---
 

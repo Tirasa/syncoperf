@@ -4,13 +4,6 @@ name: Publish results site
 on:
   push:
     branches: [main, master]
-    paths:
-      - "results/**"
-      - "site/**"
-      - "runner/**"
-      - "config/**"
-      - "README.md"
-      - ".github/workflows/pages.yml"
   workflow_dispatch:
 
 permissions:
