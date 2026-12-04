@@ -81,7 +81,7 @@ Native share the same 5.0 dump; 4.1.5 and 4.2.0 each have their own dump. 4.1/4.
 - Linux host (the orchestrator records hardware details; macOS/Windows are not tested)
 - Docker Engine (only the `docker` CLI is used; Compose is not required)
 - Java 21+ and Maven 3.9+ (for Gatling)
-- Python 3.11+ (standard library only)
+- Python 3.6+ (standard library only; tested on 3.6 and 3.12)
 - The prebuilt images, by default:
   - `apache/syncope:4.1.5-SNAPSHOT` (JVM)
   - `apache/syncope:4.2.0-SNAPSHOT` (JVM)
@@ -232,6 +232,10 @@ directory.
 
 The [`pages.yml`](.github/workflows/pages.yml) workflow rebuilds the site from `results/` and
 deploys it as a Pages artifact on every push to `main` or `master`.
+
+The [`validate.yml`](.github/workflows/validate.yml) workflow runs the unit tests on Python 3.12
+and, inside a `python:3.6-slim` container, on Python 3.6. Dependabot keeps the GitHub Actions and
+the Gatling Maven dependencies up to date; see [`.github/dependabot.yml`](.github/dependabot.yml).
 
 ---
 

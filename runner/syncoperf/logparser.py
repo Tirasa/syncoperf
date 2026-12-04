@@ -7,42 +7,88 @@ Parsing it directly lets the harness discard the warm-up window and compute its 
 percentiles instead of scraping the HTML report.
 """
 
-from __future__ import annotations
-
 import struct
-from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Dict, List, Optional, Tuple
 
 
-@dataclass
 class RequestRecord:
-    name: str
-    start_ms: int
-    end_ms: int
-    ok: bool
-    message: str = ""
-    groups: tuple[str, ...] = ()
+    __slots__ = ("name", "start_ms", "end_ms", "ok", "message", "groups")
+
+    def __init__(
+        self,
+        name: str,
+        start_ms: int,
+        end_ms: int,
+        ok: bool,
+        message: str = "",
+        groups: Tuple[str, ...] = (),
+    ) -> None:
+        self.name = name
+        self.start_ms = start_ms
+        self.end_ms = end_ms
+        self.ok = ok
+        self.message = message
+        self.groups = groups
 
     @property
     def latency_ms(self) -> int:
         return max(0, self.end_ms - self.start_ms)
 
+    def __repr__(self) -> str:
+        return (
+            "RequestRecord(name={!r}, start_ms={!r}, end_ms={!r}, ok={!r}, "
+            "message={!r}, groups={!r})".format(
+                self.name, self.start_ms, self.end_ms, self.ok, self.message, self.groups
+            )
+        )
 
-@dataclass
+
 class RunInfo:
-    gatling_version: str
-    simulation: str
-    start_epoch_ms: int
-    description: str
-    scenarios: list[str] = field(default_factory=list)
-    assertion_count: int = 0
+    __slots__ = (
+        "gatling_version",
+        "simulation",
+        "start_epoch_ms",
+        "description",
+        "scenarios",
+        "assertion_count",
+    )
+
+    def __init__(
+        self,
+        gatling_version: str,
+        simulation: str,
+        start_epoch_ms: int,
+        description: str,
+        scenarios: Optional[List[str]] = None,
+        assertion_count: int = 0,
+    ) -> None:
+        self.gatling_version = gatling_version
+        self.simulation = simulation
+        self.start_epoch_ms = start_epoch_ms
+        self.description = description
+        self.scenarios = scenarios if scenarios is not None else []
+        self.assertion_count = assertion_count
+
+    def __repr__(self) -> str:
+        return (
+            "RunInfo(gatling_version={!r}, simulation={!r}, start_epoch_ms={!r}, "
+            "description={!r}, scenarios={!r}, assertion_count={!r})".format(
+                self.gatling_version,
+                self.simulation,
+                self.start_epoch_ms,
+                self.description,
+                self.scenarios,
+                self.assertion_count,
+            )
+        )
 
 
 class _Reader:
     def __init__(self, data: bytes) -> None:
         self.data = data
         self.pos = 0
-        self.cache: dict[int, str] = {}
+        self.cache: Dict[int, str] = {}
 
     def _take(self, size: int) -> bytes:
         end = self.pos + size
@@ -84,7 +130,7 @@ class _Reader:
             return self.cache.get(-index, "")
         return ""
 
-    def groups(self) -> tuple[str, ...]:
+    def groups(self) -> Tuple[str, ...]:
         count = self.i32()
         return tuple(self.cached_string() for _ in range(count))
 
@@ -92,7 +138,7 @@ class _Reader:
         self._take(size)
 
 
-def read_gatling_log(path: Path) -> tuple[RunInfo, list[RequestRecord]]:
+def read_gatling_log(path: Path) -> Tuple[RunInfo, List[RequestRecord]]:
     reader = _Reader(path.read_bytes())
     header = reader.u8()
     if header != 0:
@@ -117,7 +163,7 @@ def read_gatling_log(path: Path) -> tuple[RunInfo, list[RequestRecord]]:
         assertion_count=assertion_count,
     )
 
-    records: list[RequestRecord] = []
+    records: List[RequestRecord] = []
     while reader.pos < len(reader.data):
         record_header = reader.u8()
         if record_header == 1:  # REQUEST

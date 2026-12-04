@@ -1,17 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
 """Aggregate Gatling request records into comparison-friendly metrics."""
 
-from __future__ import annotations
-
 import math
 import statistics
 from collections import Counter, defaultdict
-from typing import Iterable
+from typing import Dict, Iterable, List, Optional, Union
 
 from .logparser import RequestRecord
 
 
-def _percentile(sorted_values: list[int], fraction: float) -> float | None:
+def _percentile(sorted_values: List[int], fraction: float) -> Optional[float]:
     if not sorted_values:
         return None
     if len(sorted_values) == 1:
@@ -25,7 +23,7 @@ def _percentile(sorted_values: list[int], fraction: float) -> float | None:
     return sorted_values[lower] + (sorted_values[upper] - sorted_values[lower]) * weight
 
 
-def _latency_stats(latencies: list[int]) -> dict[str, float | int | None]:
+def _latency_stats(latencies: List[int]) -> Dict[str, Optional[Union[float, int]]]:
     if not latencies:
         return {
             "min": None,
@@ -40,7 +38,7 @@ def _latency_stats(latencies: list[int]) -> dict[str, float | int | None]:
             "p999": None,
         }
     ordered = sorted(latencies)
-    mean = statistics.fmean(ordered)
+    mean = math.fsum(ordered) / len(ordered)
     stddev = statistics.pstdev(ordered) if len(ordered) > 1 else 0.0
     return {
         "min": ordered[0],
@@ -56,7 +54,7 @@ def _latency_stats(latencies: list[int]) -> dict[str, float | int | None]:
     }
 
 
-def _aggregate(records: list[RequestRecord], duration_seconds: float) -> dict:
+def _aggregate(records: List[RequestRecord], duration_seconds: float) -> dict:
     latencies = [record.latency_ms for record in records]
     ok = sum(1 for record in records if record.ok)
     ko = len(records) - ok
@@ -72,14 +70,14 @@ def _aggregate(records: list[RequestRecord], duration_seconds: float) -> dict:
     }
 
 
-def _group(records: Iterable[RequestRecord], key) -> dict[str, list[RequestRecord]]:
-    grouped: dict[str, list[RequestRecord]] = defaultdict(list)
+def _group(records: Iterable[RequestRecord], key) -> Dict[str, List[RequestRecord]]:
+    grouped: Dict[str, List[RequestRecord]] = defaultdict(list)
     for record in records:
         grouped[key(record)].append(record)
     return dict(grouped)
 
 
-def compute_metrics(records: list[RequestRecord], configured_duration_seconds: int) -> dict:
+def compute_metrics(records: List[RequestRecord], configured_duration_seconds: int) -> dict:
     if records:
         start_ms = min(record.start_ms for record in records)
         end_ms = max(record.end_ms for record in records)
@@ -102,7 +100,7 @@ def compute_metrics(records: list[RequestRecord], configured_duration_seconds: i
         ).items()
     }
 
-    timeline: dict[int, list[int]] = defaultdict(lambda: [0, 0])
+    timeline: Dict[int, List[int]] = defaultdict(lambda: [0, 0])
     for record in records:
         bucket = record.start_ms // 1000
         timeline[bucket][0 if record.ok else 1] += 1

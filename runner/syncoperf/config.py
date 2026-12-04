@@ -1,14 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """Configuration loading, profile merging and CLI overrides."""
 
-from __future__ import annotations
-
 import argparse
 import copy
 import json
+import math
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, Dict, List, Optional
 
 from .util import csv_list
 
@@ -18,10 +17,13 @@ DEFAULT_CONFIG = PROJECT_ROOT / "config" / "benchmark.json"
 SCENARIO_ORDER = ("read", "search", "crud", "login")
 
 
-def _allocate_vus(total: int, weights: dict[str, float]) -> dict[str, int]:
+def _allocate_vus(total: int, weights: Dict[str, float]) -> Dict[str, int]:
     """Largest-remainder allocation, matching the Java side."""
     positive = {name: max(0.0, float(weights.get(name, 0.0))) for name in SCENARIO_ORDER}
-    weight_sum = sum(positive.values())
+    # math.fsum is compensated and gives the same sum on every Python version. A plain
+    # sum() differs between 3.6 (0.9999999999999999) and 3.12 (1.0) and would allocate
+    # the leftover virtual user to a different scenario than the Gatling workload does.
+    weight_sum = math.fsum(positive[name] for name in SCENARIO_ORDER)
     if weight_sum <= 0:
         positive = {name: 1.0 for name in SCENARIO_ORDER}
         weight_sum = float(len(SCENARIO_ORDER))
@@ -44,23 +46,23 @@ class Settings:
 
     def __init__(
         self,
-        raw: dict[str, Any],
+        raw: Dict[str, Any],
         *,
         project_root: Path,
         profile: str,
         results_dir: Path,
         seed_dir: Path,
-        variants: list[str],
-        order: list[str],
+        variants: List[str],
+        order: List[str],
         repeat: int,
-        run_id: str | None,
+        run_id: Optional[str],
         keep_raw_log: bool,
         force_seed: bool,
         pull: bool,
         keep_containers: bool,
         skip_site: bool,
         verbose: bool,
-        maven: str | None,
+        maven: Optional[str],
         print_config: bool = False,
     ) -> None:
         self.raw = raw
@@ -87,17 +89,17 @@ class Settings:
         self.measure_seconds = int(raw["measureSeconds"])
         self.settle_seconds = int(raw.get("settleSeconds", raw.get("benchmark", {}).get("settleSeconds", 30)))
 
-        self.scenarios: dict[str, dict[str, Any]] = raw["scenarios"]
+        self.scenarios: Dict[str, Dict[str, Any]] = raw["scenarios"]
         self.weights = {name: float(self.scenarios[name].get("weight", 0.0)) for name in SCENARIO_ORDER}
         self.scenario_vus = _allocate_vus(self.virtual_users, self.weights)
 
-        self.variant_configs: dict[str, dict[str, Any]] = raw["variants"]
-        self.core: dict[str, Any] = raw["core"]
-        self.postgres: dict[str, Any] = raw["postgres"]
-        self.admin: dict[str, str] = raw["admin"]
-        self.seed: dict[str, Any] = raw["seed"]
-        self.benchmark: dict[str, Any] = raw["benchmark"]
-        self.site: dict[str, str] = raw.get("site", {})
+        self.variant_configs: Dict[str, Dict[str, Any]] = raw["variants"]
+        self.core: Dict[str, Any] = raw["core"]
+        self.postgres: Dict[str, Any] = raw["postgres"]
+        self.admin: Dict[str, str] = raw["admin"]
+        self.seed: Dict[str, Any] = raw["seed"]
+        self.benchmark: Dict[str, Any] = raw["benchmark"]
+        self.site: Dict[str, str] = raw.get("site", {})
 
         self.max_error_rate = float(self.benchmark.get("maxErrorRate", 0.01))
         self.readiness_timeout = int(self.benchmark.get("readinessTimeoutSeconds", 180))
@@ -137,13 +139,13 @@ class Settings:
                 raise ValueError(f"order contains variant not selected: {variant}")
 
     @property
-    def images(self) -> dict[str, str]:
+    def images(self) -> Dict[str, str]:
         result = {"postgres": self.raw["images"]["postgres"]}
         for name, config in self.variant_configs.items():
             result[name] = config["image"]
         return result
 
-    def variant(self, name: str) -> dict[str, Any]:
+    def variant(self, name: str) -> Dict[str, Any]:
         return self.variant_configs[name]
 
     def seed_variant_for(self, name: str) -> str:
@@ -185,7 +187,7 @@ class Settings:
             f"{name}={self.weights[name] * 100:g}" for name in SCENARIO_ORDER if self.weights[name] > 0
         )
 
-    def public_dict(self) -> dict[str, Any]:
+    def public_dict(self) -> Dict[str, Any]:
         """Configuration safe to store in results (secrets redacted)."""
         data = copy.deepcopy(self.raw)
         data["admin"] = {"username": self.admin["username"], "password": "***"}
@@ -207,7 +209,7 @@ class Settings:
         return data
 
 
-def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+def _deep_merge(base: Dict[str, Any], override: Dict[str, Any]) -> Dict[str, Any]:
     result = copy.deepcopy(base)
     for key, value in override.items():
         if isinstance(value, dict) and isinstance(result.get(key), dict):

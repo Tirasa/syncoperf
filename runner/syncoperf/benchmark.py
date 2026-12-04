@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Benchmark orchestration: two variants, two fresh PostgreSQL containers, one dump."""
 
-from __future__ import annotations
-
 import datetime as dt
 import gzip
 import os
@@ -10,7 +8,7 @@ import shutil
 import subprocess
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Dict, List, Optional
 
 from .config import Settings
 from .docker import Docker, cleanup
@@ -44,7 +42,7 @@ from .util import (
 )
 
 
-def run_benchmarks(settings: Settings, docker: Docker) -> list[Path]:
+def run_benchmarks(settings: Settings, docker: Docker) -> List[Path]:
     needed = {"postgres", *settings.variants}
     needed.update(settings.seed_variant_for(variant) for variant in settings.variants)
     for name in sorted(needed):
@@ -58,7 +56,7 @@ def run_benchmarks(settings: Settings, docker: Docker) -> list[Path]:
     _ensure_gatling_built(settings)
     seeds = ensure_seeds(settings, docker)
 
-    run_dirs: list[Path] = []
+    run_dirs: List[Path] = []
     for repetition in range(settings.repeat):
         order = list(settings.order)
         if settings.repeat > 1 and repetition % 2 == 1:
@@ -82,15 +80,15 @@ def _run_id(settings: Settings, repetition: int) -> str:
 def _run_once(
     settings: Settings,
     docker: Docker,
-    seeds: dict[str, SeedInfo],
+    seeds: Dict[str, SeedInfo],
     run_id: str,
-    order: list[str],
+    order: List[str],
 ) -> Path:
     run_dir = ensure_dir(settings.results_dir / run_id)
     network = docker_name(f"syncoperf-{run_id}")
     started = iso()
 
-    run_meta: dict[str, Any] = {
+    run_meta: Dict[str, Any] = {
         "schemaVersion": 1,
         "runId": run_id,
         "startedAt": started,
@@ -177,7 +175,7 @@ def _run_variant(
     run_id: str,
     network: str,
     variant: str,
-) -> dict[str, Any]:
+) -> Dict[str, Any]:
     variant_config = settings.variant(variant)
     label = variant_config.get("label", variant)
     image = variant_config["image"]
@@ -186,8 +184,8 @@ def _run_variant(
     pg_name = docker_name(f"syncoperf-{run_id}-{variant}-pg")
     core_name = docker_name(f"syncoperf-{run_id}-{variant}-core")
     volume = docker_name(f"syncoperf-{run_id}-{variant}-pgdata")
-    rest: SyncopeRest | None = None
-    sampler: ResourceSampler | None = None
+    rest: Optional[SyncopeRest] = None
+    sampler: Optional[ResourceSampler] = None
     core_started = False
 
     cleanup(docker, core_name=core_name, pg_name=pg_name, volume=volume, keep=False)
@@ -415,7 +413,7 @@ def _run_gatling(
     phase: str,
     simulation: str,
     duration_seconds: int,
-    attrs: list[str],
+    attrs: List[str],
     base_url: str,
 ) -> Path:
     maven = which_maven(settings.maven)

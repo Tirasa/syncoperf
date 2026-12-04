@@ -1,14 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """Create reusable PostgreSQL dumps, one per Syncope version."""
 
-from __future__ import annotations
-
 import hashlib
 import json
 import time
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Dict, Optional
 
 from .config import Settings
 from .docker import Docker, cleanup
@@ -27,11 +24,13 @@ from .util import (
 )
 
 
-@dataclass
 class SeedInfo:
-    key: str
-    dump_path: Path
-    meta: dict[str, Any]
+    __slots__ = ("key", "dump_path", "meta")
+
+    def __init__(self, key: str, dump_path: Path, meta: Dict[str, Any]) -> None:
+        self.key = key
+        self.dump_path = dump_path
+        self.meta = meta
 
 
 def _short_image_id(image_id: str) -> str:
@@ -60,10 +59,10 @@ def seed_key(settings: Settings, docker: Docker, seed_variant_name: str) -> str:
     )
 
 
-def ensure_seeds(settings: Settings, docker: Docker) -> dict[str, SeedInfo]:
+def ensure_seeds(settings: Settings, docker: Docker) -> Dict[str, SeedInfo]:
     """Ensure one dump per distinct seed variant, then map every run variant to its dump."""
-    cache: dict[str, SeedInfo] = {}
-    result: dict[str, SeedInfo] = {}
+    cache: Dict[str, SeedInfo] = {}
+    result: Dict[str, SeedInfo] = {}
     for variant in settings.order:
         seed_variant = settings.seed_variant_for(variant)
         if seed_variant not in cache:
@@ -117,7 +116,7 @@ def run_seed(
     seed_variant_name: str,
     key: str,
     dump_path: Path,
-) -> dict[str, Any]:
+) -> Dict[str, Any]:
     variant = settings.variant(seed_variant_name)
     label = variant.get("label", seed_variant_name)
     seed_image = variant["image"]
@@ -131,7 +130,7 @@ def run_seed(
     cleanup(docker, core_name=core_name, pg_name=pg_name, network=network, volume=volume, keep=False)
     docker.create_network(network)
 
-    rest: SyncopeRest | None = None
+    rest: Optional[SyncopeRest] = None
     core_started = False
     try:
         start_postgres(docker, settings, name=pg_name, network=network, volume=volume)

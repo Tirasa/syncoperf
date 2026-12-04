@@ -1,12 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """Round-trip test for the binary Gatling log parser."""
 
-from __future__ import annotations
-
 import struct
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Dict
 
 from syncoperf.logparser import read_gatling_log
 
@@ -14,7 +13,7 @@ from syncoperf.logparser import read_gatling_log
 class LogWriter:
     def __init__(self) -> None:
         self.data = bytearray()
-        self.cache: dict[str, int] = {}
+        self.cache: Dict[str, int] = {}
         self.next_index = 1
 
     def byte(self, value: int) -> None:

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Minimal Syncope REST client used for readiness probing and seeding."""
 
-from __future__ import annotations
-
 import base64
 import http.client
 import json
@@ -11,27 +9,43 @@ import time
 import urllib.parse
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from .util import log, warn
 
 
-@dataclass
 class ProbeResult:
-    elapsed_seconds: float
-    attrs: list[str]
-    attempts: int
-    self_elapsed_seconds: float | None
+    __slots__ = ("elapsed_seconds", "attrs", "attempts", "self_elapsed_seconds")
+
+    def __init__(
+        self,
+        elapsed_seconds: float,
+        attrs: List[str],
+        attempts: int,
+        self_elapsed_seconds: Optional[float],
+    ) -> None:
+        self.elapsed_seconds = elapsed_seconds
+        self.attrs = attrs
+        self.attempts = attempts
+        self.self_elapsed_seconds = self_elapsed_seconds
 
 
-@dataclass
 class SeedResult:
-    created: int
-    skipped: int
-    errors: int
-    elapsed_seconds: float
-    throughput: float
+    __slots__ = ("created", "skipped", "errors", "elapsed_seconds", "throughput")
+
+    def __init__(
+        self,
+        created: int,
+        skipped: int,
+        errors: int,
+        elapsed_seconds: float,
+        throughput: float,
+    ) -> None:
+        self.created = created
+        self.skipped = skipped
+        self.errors = errors
+        self.elapsed_seconds = elapsed_seconds
+        self.throughput = throughput
 
 
 class SyncopeRest:
@@ -81,9 +95,9 @@ class SyncopeRest:
         conn: http.client.HTTPConnection,
         method: str,
         path: str,
-        body: str | None = None,
-        headers: dict[str, str] | None = None,
-    ) -> tuple[int, dict[str, str], bytes]:
+        body: Optional[str] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> Tuple[int, Dict[str, str], bytes]:
         request_headers = {
             "Authorization": self.authorization,
             "Accept": "application/json",
@@ -102,11 +116,11 @@ class SyncopeRest:
         self,
         method: str,
         path: str,
-        body: str | None = None,
-        headers: dict[str, str] | None = None,
+        body: Optional[str] = None,
+        headers: Optional[Dict[str, str]] = None,
         *,
         reuse: bool = False,
-    ) -> tuple[int, dict[str, str], bytes]:
+    ) -> Tuple[int, Dict[str, str], bytes]:
         conn = self._connection() if reuse else self._new_connection()
         try:
             return self._request_on(conn, method, path, body, headers)
@@ -136,7 +150,7 @@ class SyncopeRest:
             time.sleep(0.2)
         raise TimeoutError(f"Syncope did not answer /users/self within {timeout}s (last: {last})")
 
-    def probe_user(self, attrs: list[str], timeout: float) -> ProbeResult:
+    def probe_user(self, attrs: List[str], timeout: float) -> ProbeResult:
         """Wait until an authenticated user create/delete succeeds.
 
         The content loader can finish after the HTTP port is open and after /users/self
@@ -211,9 +225,9 @@ class SyncopeRest:
         )
 
     @staticmethod
-    def _required_values(payload: Any) -> list[str]:
+    def _required_values(payload: Any) -> List[str]:
         items = payload if isinstance(payload, list) else [payload]
-        result: list[str] = []
+        result: List[str] = []
         for item in items:
             if not isinstance(item, dict):
                 continue
@@ -226,7 +240,7 @@ class SyncopeRest:
         return result
 
     # ---------------------------------------------------------------- users
-    def create_user(self, username: str, attrs: list[str]) -> tuple[int, dict[str, str], bytes]:
+    def create_user(self, username: str, attrs: List[str]) -> Tuple[int, Dict[str, str], bytes]:
         payload = {
             "_class": "org.apache.syncope.common.lib.request.UserCR",
             "realm": "/",
@@ -244,7 +258,7 @@ class SyncopeRest:
             {"Prefer": "return-no-content"},
         )
 
-    def _read_key(self, username: str) -> str | None:
+    def _read_key(self, username: str) -> Optional[str]:
         try:
             status, _, body = self.request("GET", f"/users/{urllib.parse.quote(username)}?details=false")
         except (OSError, http.client.HTTPException):
@@ -262,9 +276,9 @@ class SyncopeRest:
             raise RuntimeError(f"cannot count users: HTTP {status}: {body[:500]}")
         return int(json.loads(body).get("totalCount", 0))
 
-    def plain_schemas(self) -> list[dict[str, Any]]:
+    def plain_schemas(self) -> List[Dict[str, Any]]:
         """Read all plain schemas, page by page (the API rejects oversized pages)."""
-        results: list[dict[str, Any]] = []
+        results: List[Dict[str, Any]] = []
         page = 0
         size = 100
         while True:
@@ -296,15 +310,15 @@ class SyncopeRest:
     def seed_users(
         self,
         count: int,
-        attrs: list[str],
+        attrs: List[str],
         workers: int,
         *,
-        progress: Callable[[int, int, float], None] | None = None,
+        progress: Optional[Callable[[int, int, float], None]] = None,
     ) -> SeedResult:
         start = time.monotonic()
         counter = {"done": 0, "created": 0, "skipped": 0, "errors": 0}
         lock = threading.Lock()
-        error_samples: list[str] = []
+        error_samples: List[str] = []
 
         def one(index: int) -> None:
             username = f"{self.username_prefix}{index:06d}"
@@ -353,7 +367,7 @@ class SyncopeRest:
             throughput=count / elapsed if elapsed > 0 else 0.0,
         )
 
-    def _seed_request(self, username: str, attrs: list[str]) -> tuple[int, dict[str, str], bytes]:
+    def _seed_request(self, username: str, attrs: List[str]) -> Tuple[int, Dict[str, str], bytes]:
         payload = {
             "_class": "org.apache.syncope.common.lib.request.UserCR",
             "realm": "/",
@@ -388,10 +402,10 @@ class SyncopeRest:
 
     @staticmethod
     def _maybe_progress(
-        counter: dict[str, int],
+        counter: Dict[str, int],
         total: int,
         start: float,
-        progress: Callable[[int, int, float], None] | None,
+        progress: Optional[Callable[[int, int, float], None]],
         lock: threading.Lock,
     ) -> None:
         done = counter["done"]

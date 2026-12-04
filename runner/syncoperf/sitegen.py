@@ -1,17 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
 """Static HTML site generator (standard library only)."""
 
-from __future__ import annotations
-
 import html
 import json
 import shutil
-from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Dict, List, Optional, Set
 
 from .config import PROJECT_ROOT, Settings
-from .util import ensure_dir, human_bytes, human_duration, iso, read_json, write_json
+from .util import ensure_dir, human_bytes, human_duration, iso, parse_iso, read_json, write_json
 
 CHART_JS = "https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"
 PALETTE = ["#2457d6", "#0b8f6a", "#b26a00", "#7b4fbf", "#c2410c", "#0e7490"]
@@ -63,9 +60,7 @@ def _date(value: Any) -> str:
     if not value:
         return "n/a"
     try:
-        text = str(value).replace("Z", "+00:00")
-        parsed = datetime.fromisoformat(text)
-        return parsed.strftime("%Y-%m-%d %H:%M UTC")
+        return parse_iso(str(value)).strftime("%Y-%m-%d %H:%M UTC")
     except ValueError:
         return str(value)
 
@@ -89,7 +84,7 @@ def _delta(native: Any, jvm: Any, *, higher_is_better: bool) -> str:
     return f'<span class="delta {css}">{sign}{change:.1f}%</span>'
 
 
-def _badge(valid: bool | None) -> str:
+def _badge(valid: Optional[bool]) -> str:
     if valid is None:
         return '<span class="pill warn">unknown</span>'
     if valid:
@@ -103,7 +98,7 @@ def _page(
     body: str,
     base: str,
     description: str,
-    chart_data: dict[str, Any] | None = None,
+    chart_data: Optional[Dict[str, Any]] = None,
 ) -> str:
     chart_scripts = ""
     if chart_data is not None:
@@ -152,31 +147,31 @@ def _page(
 """
 
 
-def _variant(run: dict[str, Any], name: str) -> dict[str, Any]:
+def _variant(run: Dict[str, Any], name: str) -> Dict[str, Any]:
     return run.get("variants", {}).get(name, {}) or {}
 
 
-def _variant_names(run: dict[str, Any]) -> list[str]:
+def _variant_names(run: Dict[str, Any]) -> List[str]:
     return list(run.get("variants", {}).keys())
 
 
-def _ok_variant_names(run: dict[str, Any]) -> list[str]:
+def _ok_variant_names(run: Dict[str, Any]) -> List[str]:
     return [name for name in _variant_names(run) if _variant(run, name).get("status") == "ok"]
 
 
-def _variant_label(run: dict[str, Any], name: str) -> str:
+def _variant_label(run: Dict[str, Any], name: str) -> str:
     variant = _variant(run, name)
     configured = run.get("config", {}).get("variants", {}).get(name, {})
     return variant.get("label") or configured.get("label") or DEFAULT_LABELS.get(name, name)
 
 
-def _variant_runtime(run: dict[str, Any], name: str) -> str:
+def _variant_runtime(run: Dict[str, Any], name: str) -> str:
     variant = _variant(run, name)
     configured = run.get("config", {}).get("variants", {}).get(name, {})
     return variant.get("runtime") or configured.get("runtime") or DEFAULT_RUNTIMES.get(name, "jvm")
 
 
-def _baseline_name(run: dict[str, Any]) -> str | None:
+def _baseline_name(run: Dict[str, Any]) -> Optional[str]:
     names = _variant_names(run)
     for name in names:
         configured = run.get("config", {}).get("variants", {}).get(name, {})
@@ -185,7 +180,7 @@ def _baseline_name(run: dict[str, Any]) -> str | None:
     return names[0] if names else None
 
 
-def _metric(variant: dict[str, Any], key: str) -> Any:
+def _metric(variant: Dict[str, Any], key: str) -> Any:
     if key == "throughput":
         return variant.get("metrics", {}).get("requests", {}).get("throughput")
     if key == "errorRate":
@@ -199,7 +194,7 @@ def _metric(variant: dict[str, Any], key: str) -> Any:
     return None
 
 
-def _variant_card(run: dict[str, Any], name: str) -> str:
+def _variant_card(run: Dict[str, Any], name: str) -> str:
     variant = _variant(run, name)
     label = _variant_label(run, name)
     runtime = _variant_runtime(run, name)
@@ -248,7 +243,7 @@ def _format_metric(key: str, value: Any) -> str:
     return _num(value, 1)
 
 
-def _comparison_table(run: dict[str, Any]) -> str:
+def _comparison_table(run: Dict[str, Any]) -> str:
     names = _variant_names(run)
     if not names:
         return ""
@@ -308,22 +303,22 @@ def _chart_cards() -> str:
 </div>"""
 
 
-def _request_names(run: dict[str, Any]) -> list[str]:
-    names: set[str] = set()
+def _request_names(run: Dict[str, Any]) -> List[str]:
+    names: Set[str] = set()
     for name in _variant_names(run):
         names.update(_variant(run, name).get("metrics", {}).get("byRequest", {}).keys())
     return sorted(names)
 
 
-def _request_series(run: dict[str, Any], name: str) -> list[float]:
+def _request_series(run: Dict[str, Any], name: str) -> List[float]:
     by_request = _variant(run, name).get("metrics", {}).get("byRequest", {})
     return [float(by_request.get(request, {}).get("throughput") or 0.0) for request in _request_names(run)]
 
 
-def _chart_data(run: dict[str, Any]) -> dict[str, Any]:
+def _chart_data(run: Dict[str, Any]) -> Dict[str, Any]:
     names = _ok_variant_names(run)
     labels = [_variant_label(run, name) for name in names]
-    data: dict[str, Any] = {
+    data: Dict[str, Any] = {
         "page": "run",
         "runId": run.get("runId"),
         "variants": names,
@@ -356,9 +351,9 @@ def _chart_data(run: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
-def _all_runs_table(runs: list[dict[str, Any]]) -> str:
-    variant_names: list[str] = []
-    labels: dict[str, str] = {}
+def _all_runs_table(runs: List[Dict[str, Any]]) -> str:
+    variant_names: List[str] = []
+    labels: Dict[str, str] = {}
     for run in runs:
         for name in _variant_names(run):
             if name not in labels:
@@ -403,7 +398,7 @@ def _all_runs_table(runs: list[dict[str, Any]]) -> str:
 </div>"""
 
 
-def _warnings(run: dict[str, Any]) -> str:
+def _warnings(run: Dict[str, Any]) -> str:
     warnings = run.get("warnings") or []
     if not warnings:
         return ""
@@ -411,7 +406,7 @@ def _warnings(run: dict[str, Any]) -> str:
     return f'<div class="warning"><strong>Run warnings</strong><ul>{items}</ul></div>'
 
 
-def _environment(run: dict[str, Any]) -> str:
+def _environment(run: Dict[str, Any]) -> str:
     hardware = run.get("hardware", {})
     software = run.get("software", {})
     seed = run.get("seed", {})
@@ -425,8 +420,8 @@ def _environment(run: dict[str, Any]) -> str:
         for name, info in images.items()
     )
 
-    seed_items: list[str] = []
-    seen_seeds: set[str] = set()
+    seed_items: List[str] = []
+    seen_seeds: Set[str] = set()
     for name, item in seeds.items():
         key = item.get("key", name)
         if key in seen_seeds:
@@ -472,7 +467,7 @@ def _environment(run: dict[str, Any]) -> str:
 </div>"""
 
 
-def _request_table(run: dict[str, Any]) -> str:
+def _request_table(run: Dict[str, Any]) -> str:
     names = _request_names(run)
     variants = _ok_variant_names(run)
     if not names or not variants:
@@ -513,7 +508,7 @@ def _request_table(run: dict[str, Any]) -> str:
 </div>"""
 
 
-def _raw_links(run: dict[str, Any]) -> str:
+def _raw_links(run: Dict[str, Any]) -> str:
     slug = _e(run.get("_slug", run.get("runId", "")))
     links = []
     for name in _ok_variant_names(run):
@@ -527,7 +522,7 @@ def _raw_links(run: dict[str, Any]) -> str:
     return f'<div class="raw-links">{"".join(links)}</div>'
 
 
-def _render_run(run: dict[str, Any]) -> str:
+def _render_run(run: Dict[str, Any]) -> str:
     slug = run.get("_slug", run.get("runId", ""))
     body = f"""
 <div class="hero">
@@ -568,7 +563,7 @@ def _render_run(run: dict[str, Any]) -> str:
     )
 
 
-def _index(runs: list[dict[str, Any]], settings: Settings | None) -> str:
+def _index(runs: List[Dict[str, Any]], settings: Optional[Settings]) -> str:
     if not runs:
         body = """
 <div class="empty">
@@ -596,7 +591,8 @@ make site</pre>
     page_title = title
     if latest_labels:
         page_title = "Apache Syncope: " + " vs ".join(
-            label.removeprefix("Syncope ") for label in latest_labels
+            label[len("Syncope "):] if label.startswith("Syncope ") else label
+            for label in latest_labels
         )
     body = f"""
 <div class="hero">
@@ -645,7 +641,7 @@ make site</pre>
     )
 
 
-def _methodology(settings: Settings | None) -> str:
+def _methodology(settings: Optional[Settings]) -> str:
     title = (settings.site.get("title") if settings else None) or "Apache Syncope: JVM vs Native"
     body = f"""
 <div class="hero">
@@ -745,7 +741,7 @@ def _copy_assets(out_dir: Path) -> None:
             shutil.copy2(item, destination / item.name)
 
 
-def _copy_run_artifacts(run: dict[str, Any], out_dir: Path) -> None:
+def _copy_run_artifacts(run: Dict[str, Any], out_dir: Path) -> None:
     slug = run.get("_slug", run.get("runId", ""))
     source_dir = Path(run.get("_path", ""))
     if not source_dir.is_dir():
@@ -769,14 +765,14 @@ def build_site(
     results_dir: Path,
     out_dir: Path,
     *,
-    settings: Settings | None = None,
-    description: str | None = None,
+    settings: Optional[Settings] = None,
+    description: Optional[str] = None,
 ) -> Path:
     ensure_dir(out_dir)
     _copy_assets(out_dir)
     (out_dir / ".nojekyll").write_text("", encoding="utf-8")
 
-    runs: list[dict[str, Any]] = []
+    runs: List[Dict[str, Any]] = []
     if results_dir.is_dir():
         for run_json in results_dir.glob("*/run.json"):
             data = read_json(run_json)

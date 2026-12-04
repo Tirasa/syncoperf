@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Small shared helpers (no third-party dependencies)."""
 
-from __future__ import annotations
-
 import datetime as dt
 import hashlib
 import json
@@ -13,7 +11,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any, Iterable, Sequence
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Union
 
 
 class CommandError(RuntimeError):
@@ -45,46 +43,71 @@ def utc_now() -> dt.datetime:
     return dt.datetime.now(dt.timezone.utc)
 
 
-def iso(value: dt.datetime | None = None) -> str:
+def iso(value: Optional[dt.datetime] = None) -> str:
     value = value or utc_now()
     return value.astimezone(dt.timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
+_ISO_PATTERN = re.compile(
+    r"^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})"
+    r"(?:\.(\d+))?(Z|[+-]\d{2}:?\d{2})?$"
+)
+
+
 def parse_iso(value: str) -> dt.datetime:
-    text = value.strip()
-    if text.endswith("Z"):
-        text = text[:-1] + "+00:00"
-    # Docker may emit nanoseconds; Python's fromisoformat accepts at most 6 digits
-    # on some versions, so trim the fractional part to microseconds.
-    text = re.sub(r"(\.\d{6})\d+", r"\1", text)
-    return dt.datetime.fromisoformat(text)
+    """Parse an ISO-8601 timestamp without relying on datetime.fromisoformat (3.7+)."""
+    match = _ISO_PATTERN.match(value.strip())
+    if not match:
+        raise ValueError("invalid ISO-8601 timestamp: {!r}".format(value))
+    year, month, day, hour, minute, second, fraction, zone = match.groups()
+    microsecond = int((fraction or "0")[:6].ljust(6, "0"))
+    tzinfo = None
+    if zone == "Z":
+        tzinfo = dt.timezone.utc
+    elif zone:
+        sign = 1 if zone[0] == "+" else -1
+        digits = zone[1:].replace(":", "")
+        offset = dt.timedelta(hours=int(digits[:2]), minutes=int(digits[2:]))
+        tzinfo = dt.timezone(sign * offset)
+    return dt.datetime(
+        int(year),
+        int(month),
+        int(day),
+        int(hour),
+        int(minute),
+        int(second),
+        microsecond,
+        tzinfo=tzinfo,
+    )
 
 
 def run(
     cmd: Sequence[str],
     *,
-    cwd: Path | str | None = None,
-    env: dict[str, str] | None = None,
+    cwd: Optional[Union[Path, str]] = None,
+    env: Optional[Dict[str, str]] = None,
     check: bool = True,
     capture: bool = True,
     stdin: Any = None,
     stdout: Any = None,
     stderr: Any = None,
-    timeout: float | None = None,
+    timeout: Optional[float] = None,
     text: bool = True,
 ) -> subprocess.CompletedProcess:
     cmd = [str(part) for part in cmd]
+    capture_pipes = capture and stdout is None and stderr is None
+    stdout_arg = stdout if stdout is not None else (subprocess.PIPE if capture_pipes else None)
+    stderr_arg = stderr if stderr is not None else (subprocess.PIPE if capture_pipes else None)
     result = subprocess.run(
         cmd,
         cwd=str(cwd) if cwd else None,
         env=env,
         check=False,
-        capture_output=capture and stdout is None and stderr is None,
         stdin=stdin,
-        stdout=stdout,
-        stderr=stderr,
+        stdout=stdout_arg,
+        stderr=stderr_arg,
         timeout=timeout,
-        text=text,
+        universal_newlines=text,
     )
     if check and result.returncode != 0:
         raise CommandError(
@@ -96,7 +119,7 @@ def run(
     return result
 
 
-def which_maven(explicit: str | None = None) -> str:
+def which_maven(explicit: Optional[str] = None) -> str:
     if explicit:
         return explicit
     found = shutil.which("mvn")
@@ -147,7 +170,7 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def human_bytes(value: int | float | None) -> str:
+def human_bytes(value: Optional[Union[int, float]]) -> str:
     if value is None:
         return "n/a"
     size = float(value)
@@ -158,7 +181,7 @@ def human_bytes(value: int | float | None) -> str:
     return f"{size:.1f} TiB"
 
 
-def human_duration(seconds: float | int | None) -> str:
+def human_duration(seconds: Optional[Union[float, int]]) -> str:
     if seconds is None:
         return "n/a"
     total = int(round(float(seconds)))
@@ -184,7 +207,7 @@ _UNIT_BYTES = {
 }
 
 
-def parse_docker_bytes(text: str) -> int | None:
+def parse_docker_bytes(text: str) -> Optional[int]:
     """Parse '123.4MiB', '1.5GiB', '512B' as printed by docker stats."""
     match = re.match(r"\s*([0-9]+(?:\.[0-9]+)?)\s*([A-Za-z]+)\s*", text)
     if not match:
@@ -223,7 +246,7 @@ def docker_name(value: str) -> str:
     return cleaned
 
 
-def csv_list(value: str | Iterable[str] | None) -> list[str]:
+def csv_list(value: Optional[Union[str, Iterable[str]]]) -> List[str]:
     if value is None:
         return []
     if isinstance(value, str):
