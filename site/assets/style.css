@@ -509,6 +509,68 @@ footer.site a {
   }
 }
 
+/* Wide screens: use the available width for cards, charts and tables instead of
+   leaving large empty margins. Caps grow in steps so very wide displays stay readable. */
+@media (min-width: 1440px) {
+  .wrap {
+    width: min(1400px, calc(100% - 3rem));
+  }
+
+  .hero,
+  .grid {
+    gap: 1.25rem;
+  }
+
+  .chart-card {
+    min-height: 440px;
+  }
+
+  .chart-card .chart {
+    min-height: 350px;
+  }
+}
+
+@media (min-width: 1800px) {
+  .wrap {
+    width: min(1700px, calc(100% - 4rem));
+  }
+
+  .hero {
+    grid-template-columns: 1.7fr 1fr;
+  }
+
+  .hero,
+  .grid {
+    gap: 1.5rem;
+  }
+
+  .card {
+    padding: 1.25rem 1.45rem;
+  }
+
+  .chart-card {
+    min-height: 500px;
+  }
+
+  .chart-card .chart {
+    min-height: 400px;
+  }
+
+  .card .sub {
+    max-width: 96ch;
+  }
+
+  table {
+    font-size: 0.92rem;
+  }
+}
+
+@media (min-width: 2400px) {
+  .wrap {
+    width: min(2160px, calc(100% - 6rem));
+  }
+}
+
 @media print {
   header.site,
   footer.site {
