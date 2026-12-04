@@ -1,19 +1,18 @@
 # SPDX-License-Identifier: Apache-2.0
 """Docker runtime helpers shared by seeding and benchmarking."""
 
-from __future__ import annotations
-
+import math
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Dict, List, Optional, Tuple
 
 from .config import Settings
 from .docker import Docker
 from .util import log
 
 
-def core_env(settings: Settings, pg_name: str, variant: str) -> dict[str, str]:
+def core_env(settings: Settings, pg_name: str, variant: str) -> Dict[str, str]:
     variant_config = settings.variant(variant)
     env = dict(settings.core.get("env", {}))
     env.update(variant_config.get("env", {}))
@@ -102,7 +101,7 @@ class ResourceSampler(threading.Thread):
         self.container = name
         self.interval = max(0.2, interval_seconds)
         self.stop_event = threading.Event()
-        self.samples: list[tuple[float, int | None, float | None]] = []
+        self.samples: List[Tuple[float, Optional[int], Optional[float]]] = []
         self.cgroup = docker.cgroup_dir(name)
         self.cpu_start = docker.cpu_usage_usec(self.cgroup)
         self.started = time.monotonic()
@@ -117,7 +116,7 @@ class ResourceSampler(threading.Thread):
         self.stop_event.set()
         self.join(timeout=15)
 
-    def summary(self, image_size: int | None = None) -> dict[str, Any]:
+    def summary(self, image_size: Optional[int] = None) -> Dict[str, Any]:
         elapsed = max(0.001, time.monotonic() - self.started)
         cpu_end = self.docker.cpu_usage_usec(self.cgroup)
         avg_cpu_cores = None
@@ -126,7 +125,7 @@ class ResourceSampler(threading.Thread):
         elif self.samples:
             cpu_values = [cpu / 100.0 for _, _, cpu in self.samples if cpu is not None]
             if cpu_values:
-                avg_cpu_cores = round(sum(cpu_values) / len(cpu_values), 3)
+                avg_cpu_cores = round(math.fsum(cpu_values) / len(cpu_values), 3)
 
         peak = self.docker.memory_peak(self.cgroup)
         sample_peak = max((memory for _, memory, _ in self.samples if memory is not None), default=None)
@@ -143,7 +142,7 @@ class ResourceSampler(threading.Thread):
         }
 
 
-def idle_memory(docker: Docker, name: str) -> int | None:
+def idle_memory(docker: Docker, name: str) -> Optional[int]:
     cgroup = docker.cgroup_dir(name)
     memory = docker.memory_current(cgroup)
     if memory is None:

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Thin wrapper around the Docker CLI (no SDK dependency)."""
 
-from __future__ import annotations
-
 import json
 import os
 import re
@@ -10,7 +8,7 @@ import socket
 import subprocess
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 from .util import CommandError, log, parse_docker_bytes, parse_iso, run, warn
 
@@ -21,7 +19,7 @@ class Docker:
 
     def _run(
         self,
-        args: list[str],
+        args: List[str],
         *,
         check: bool = True,
         capture: bool = True,
@@ -42,7 +40,7 @@ class Docker:
         )
 
     # ------------------------------------------------------------------ images
-    def image_info(self, tag: str) -> dict[str, Any] | None:
+    def image_info(self, tag: str) -> Optional[Dict[str, Any]]:
         result = self._run(
             ["image", "inspect", tag, "--format", "{{json .}}"],
             check=False,
@@ -57,7 +55,7 @@ class Docker:
             raise RuntimeError(f"Docker image not found: {tag}")
         return info["Id"]
 
-    def ensure_image(self, tag: str, *, pull: bool = False) -> dict[str, Any]:
+    def ensure_image(self, tag: str, *, pull: bool = False) -> Dict[str, Any]:
         info = self.image_info(tag)
         if info is not None:
             return info
@@ -73,7 +71,7 @@ class Docker:
             raise RuntimeError(f"image still missing after pull: {tag}")
         return info
 
-    def pull_image(self, tag: str) -> dict[str, Any]:
+    def pull_image(self, tag: str) -> Dict[str, Any]:
         return self.ensure_image(tag, pull=True)
 
     # ---------------------------------------------------------------- networks
@@ -96,15 +94,15 @@ class Docker:
         *,
         name: str,
         image: str,
-        network: str | None = None,
-        env: dict[str, str] | None = None,
-        ports: list[tuple[int, int]] | None = None,
-        cpus: float | int | None = None,
-        memory: str | None = None,
-        memory_swap: str | None = None,
-        cpuset: str | None = None,
-        command: list[str] | None = None,
-        volumes: list[tuple[str, str]] | None = None,
+        network: Optional[str] = None,
+        env: Optional[Dict[str, str]] = None,
+        ports: Optional[List[Tuple[int, int]]] = None,
+        cpus: Optional[Union[float, int]] = None,
+        memory: Optional[str] = None,
+        memory_swap: Optional[str] = None,
+        cpuset: Optional[str] = None,
+        command: Optional[List[str]] = None,
+        volumes: Optional[List[Tuple[str, str]]] = None,
     ) -> str:
         args = ["run", "-d", "--name", name]
         if network:
@@ -131,13 +129,13 @@ class Docker:
             raise RuntimeError(f"docker run returned no container id for {name}")
         return container_id
 
-    def inspect(self, name: str) -> dict[str, Any]:
+    def inspect(self, name: str) -> Dict[str, Any]:
         result = self._run(["inspect", name, "--format", "{{json .}}"], check=False)
         if result.returncode != 0:
             raise RuntimeError(f"container not found: {name}")
         return json.loads(result.stdout)
 
-    def state(self, name: str) -> dict[str, Any]:
+    def state(self, name: str) -> Dict[str, Any]:
         return self.inspect(name).get("State", {})
 
     def running(self, name: str) -> bool:
@@ -181,7 +179,7 @@ class Docker:
     def exec(
         self,
         name: str,
-        command: list[str],
+        command: List[str],
         *,
         check: bool = True,
         capture: bool = True,
@@ -230,7 +228,7 @@ class Docker:
 
     def pg_restore(self, name: str, dump_path: Path, user: str, database: str) -> None:
         log(f"Restoring {dump_path.name} into {name}")
-        last_error: Exception | None = None
+        last_error: Optional[Exception] = None
         for attempt in range(3):
             try:
                 with dump_path.open("rb") as handle:
@@ -309,7 +307,7 @@ class Docker:
         self.psql(name, "CHECKPOINT", user, database)
 
     # ------------------------------------------------------------- measurements
-    def stats(self, name: str) -> tuple[int | None, float | None]:
+    def stats(self, name: str) -> Tuple[Optional[int], Optional[float]]:
         result = self._run(
             ["stats", "--no-stream", "--format", "{{.MemUsage}}|{{.CPUPerc}}", name],
             check=False,
@@ -327,7 +325,7 @@ class Docker:
                 cpu = float(match.group(1))
         return memory, cpu
 
-    def cgroup_dir(self, name: str) -> Path | None:
+    def cgroup_dir(self, name: str) -> Optional[Path]:
         try:
             cid = self.container_id(name)
         except RuntimeError:
@@ -350,13 +348,13 @@ class Docker:
         return None
 
     @staticmethod
-    def _read_int(path: Path) -> int | None:
+    def _read_int(path: Path) -> Optional[int]:
         try:
             return int(path.read_text(encoding="utf-8").strip())
         except (OSError, ValueError):
             return None
 
-    def memory_current(self, cgroup: Path | None) -> int | None:
+    def memory_current(self, cgroup: Optional[Path]) -> Optional[int]:
         if cgroup is None:
             return None
         for name in ("memory.current", "memory.usage_in_bytes"):
@@ -365,7 +363,7 @@ class Docker:
                 return value
         return None
 
-    def memory_peak(self, cgroup: Path | None) -> int | None:
+    def memory_peak(self, cgroup: Optional[Path]) -> Optional[int]:
         if cgroup is None:
             return None
         for name in ("memory.peak", "memory.max_usage_in_bytes"):
@@ -374,7 +372,7 @@ class Docker:
                 return value
         return None
 
-    def cpu_usage_usec(self, cgroup: Path | None) -> int | None:
+    def cpu_usage_usec(self, cgroup: Optional[Path]) -> Optional[int]:
         if cgroup is None:
             return None
         stat = cgroup / "cpu.stat"
@@ -395,7 +393,7 @@ class Docker:
         result = self._run(["version", "--format", "{{.Server.Version}}"], check=False)
         return result.stdout.strip() if result.returncode == 0 else "unknown"
 
-    def info(self) -> dict[str, Any]:
+    def info(self) -> Dict[str, Any]:
         result = self._run(["info", "--format", "{{json .}}"], check=False)
         if result.returncode != 0:
             return {}
@@ -404,7 +402,7 @@ class Docker:
         except json.JSONDecodeError:
             return {}
 
-    def image_size(self, tag: str) -> int | None:
+    def image_size(self, tag: str) -> Optional[int]:
         info = self.image_info(tag)
         return int(info["Size"]) if info and info.get("Size") is not None else None
 
@@ -418,10 +416,10 @@ class Docker:
 def cleanup(
     docker: Docker,
     *,
-    core_name: str | None = None,
-    pg_name: str | None = None,
-    network: str | None = None,
-    volume: str | None = None,
+    core_name: Optional[str] = None,
+    pg_name: Optional[str] = None,
+    network: Optional[str] = None,
+    volume: Optional[str] = None,
     keep: bool = False,
 ) -> None:
     if keep:

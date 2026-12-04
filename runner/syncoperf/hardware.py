@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Hardware and software fingerprint for reproducible result pages."""
 
-from __future__ import annotations
-
 import json
 import os
 import platform
@@ -11,14 +9,14 @@ import socket
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, Dict, List, Optional
 
 from .config import Settings
 from .docker import Docker
 from .util import iso, run, which_maven
 
 
-def _lscpu() -> dict[str, str]:
+def _lscpu() -> Dict[str, str]:
     try:
         result = run(["lscpu", "-J"], check=False, capture=True)
         if result.returncode == 0:
@@ -32,8 +30,8 @@ def _lscpu() -> dict[str, str]:
     return {}
 
 
-def _read_os_release() -> dict[str, str]:
-    result: dict[str, str] = {}
+def _read_os_release() -> Dict[str, str]:
+    result: Dict[str, str] = {}
     try:
         for line in Path("/etc/os-release").read_text(encoding="utf-8").splitlines():
             if "=" in line and not line.startswith("#"):
@@ -44,7 +42,7 @@ def _read_os_release() -> dict[str, str]:
     return result
 
 
-def _mem_total_bytes() -> int | None:
+def _mem_total_bytes() -> Optional[int]:
     try:
         for line in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():
             if line.startswith("MemTotal:"):
@@ -54,14 +52,14 @@ def _mem_total_bytes() -> int | None:
     return None
 
 
-def _read_text(path: str) -> str | None:
+def _read_text(path: str) -> Optional[str]:
     try:
         return Path(path).read_text(encoding="utf-8").strip()
     except OSError:
         return None
 
 
-def _command_output(cmd: list[str]) -> str | None:
+def _command_output(cmd: List[str]) -> Optional[str]:
     try:
         result = run(cmd, check=False, capture=True)
         if result.returncode != 0:
@@ -72,7 +70,7 @@ def _command_output(cmd: list[str]) -> str | None:
         return None
 
 
-def collect_hardware() -> dict[str, Any]:
+def collect_hardware() -> Dict[str, Any]:
     lscpu = _lscpu()
     os_release = _read_os_release()
     governor = _read_text("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor")
@@ -112,8 +110,8 @@ def collect_hardware() -> dict[str, Any]:
     }
 
 
-def collect_software(settings: Settings, docker: Docker) -> dict[str, Any]:
-    images: dict[str, Any] = {}
+def collect_software(settings: Settings, docker: Docker) -> Dict[str, Any]:
+    images: Dict[str, Any] = {}
     for name, tag in settings.images.items():
         info = docker.image_info(tag)
         if info is None:

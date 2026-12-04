@@ -40,3 +40,16 @@ jobs:
         env:
           PYTHONPATH: runner
         run: python3 -m syncoperf site --out build/site
+
+  python36:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run Python unit tests on 3.6
+        run: |
+          docker run --rm \
+            -v "$PWD:/work" -w /work \
+            -e PYTHONPATH=runner \
+            python:3.6-slim \
+            python -m unittest discover -s runner/tests -v

@@ -1,14 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """Command-line entry point."""
 
-from __future__ import annotations
-
 import argparse
 import json
 import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import List, Optional, Set
 
 from .benchmark import run_benchmarks
 from .config import PROJECT_ROOT, Settings, load_settings
@@ -56,7 +55,7 @@ def _parser() -> argparse.ArgumentParser:
         description="Apache Syncope Core JVM vs Core Native performance harness",
     )
     parser.add_argument("--version", action="version", version="syncoperf 1.0.0")
-    sub = parser.add_subparsers(dest="command", required=True)
+    sub = parser.add_subparsers(dest="command")
     for name, help_text in (
         ("check", "verify Docker, Java, Maven and the configured images"),
         ("seed", "create or reuse the PostgreSQL seed dump"),
@@ -70,7 +69,7 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _check(settings: Settings, docker: Docker) -> int:
-    problems: list[str] = []
+    problems: List[str] = []
     print(f"Project root: {PROJECT_ROOT}")
     print(f"Profile:      {settings.profile}")
     print(f"Results:      {settings.results_dir}")
@@ -84,7 +83,13 @@ def _check(settings: Settings, docker: Docker) -> int:
 
     java = shutil.which("java")
     if java:
-        result = subprocess.run([java, "-version"], capture_output=True, text=True, check=False)
+        result = subprocess.run(
+            [java, "-version"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            universal_newlines=True,
+            check=False,
+        )
         version = ((result.stdout or "") + (result.stderr or "")).splitlines()
         print(f"Java:         {version[0] if version else java}")
     else:
@@ -92,7 +97,13 @@ def _check(settings: Settings, docker: Docker) -> int:
 
     try:
         maven = which_maven(settings.maven)
-        result = subprocess.run([maven, "-v"], capture_output=True, text=True, check=False)
+        result = subprocess.run(
+            [maven, "-v"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            universal_newlines=True,
+            check=False,
+        )
         print(f"Maven:        {result.stdout.splitlines()[0] if result.stdout else maven}")
     except FileNotFoundError as exc:
         problems.append(str(exc))
@@ -131,9 +142,11 @@ def _check(settings: Settings, docker: Docker) -> int:
     return 0
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: Optional[List[str]] = None) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
+    if not getattr(args, "command", None):
+        parser.error("a command is required")
     try:
         settings = load_settings(args)
     except Exception as exc:
@@ -151,7 +164,7 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.command == "seed":
             seeds = ensure_seeds(settings, docker)
-            seen: set[str] = set()
+            seen: Set[str] = set()
             for variant, seed in seeds.items():
                 if seed.key in seen:
                     continue
