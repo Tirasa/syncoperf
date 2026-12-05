@@ -1,0 +1,12 @@
+{
+  "containerStartedAt": "2026-12-05T06:48:41.450731+00:00",
+  "selfMs": 45148.6,
+  "readyMs": 59144.7,
+  "probeAttempts": 49,
+  "attrs": [
+    "email"
+  ],
+  "schemas": [
+    "email"
+  ]
+}
