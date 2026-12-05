@@ -1,9 +1,0 @@
-{
-  "avgCpuCores": 1.123,
-  "peakMemoryBytes": 2487791616,
-  "peakSampledMemoryBytes": 2297807503,
-  "samples": 440,
-  "sampleIntervalSeconds": 2.0,
-  "imageSizeBytes": 1027894645,
-  "idleMemoryBytes": 2043011072
-}
